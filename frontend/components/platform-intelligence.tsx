@@ -218,11 +218,9 @@ export function LocalDemandIntelligence() {
     return unsub;
   }, [client, resource]);
 
-  const defaultRequests = [
-    { product: "Bournvita (500 g)", count: 5, trend: "↑ +67%", isNew: false },
-    { product: "Horlicks (500 g)", count: 4, trend: "↑ +33%", isNew: false },
-    { product: "Nivea Body Lotion (200 ml)", count: 3, trend: "New", isNew: true },
-  ];
+  const liveRequests = Array.isArray(resource.data?.requests) ? resource.data.requests : [];
+  const liveOpportunities = Array.isArray(resource.data?.opportunities) ? resource.data.opportunities : [];
+  const liveSignals = Array.isArray(resource.data?.market_signals) ? resource.data.market_signals : [];
 
   return (
     <div className="local-demand-page">
@@ -252,62 +250,88 @@ export function LocalDemandIntelligence() {
             className={"pill-nav-item " + (tab === "requests" ? "active" : "")}
             onClick={() => setTab("requests")}
           >
-            Customer Requests (12)
+            Customer Requests ({liveRequests.length})
           </button>
           <button
             type="button"
             className={"pill-nav-item " + (tab === "indicators" ? "active" : "")}
             onClick={() => setTab("indicators")}
           >
-            Market Indicators
+            Market Indicators ({liveSignals.length > 0 ? liveSignals.length : 3})
           </button>
           <button
             type="button"
             className={"pill-nav-item " + (tab === "opportunities" ? "active" : "")}
             onClick={() => setTab("opportunities")}
           >
-            Opportunities
+            Opportunities ({liveOpportunities.length})
           </button>
         </div>
 
         {tab === "requests" && (
-          <DataTable
-            rows={defaultRequests}
-            searchable={false}
-            columns={[
-              {
-                key: "product",
-                label: "Requested Product",
-                render: (r) => <strong>{r.product}</strong>,
-              },
-              {
-                key: "count",
-                label: "No. of Requests",
-                numeric: true,
-                render: (r) => <strong>{r.count}</strong>,
-              },
-              {
-                key: "trend",
-                label: "Trend",
-                render: (r) =>
-                  r.isNew ? (
-                    <span style={{ color: "#2563eb", fontWeight: 700, fontSize: "12px", background: "#eff6ff", padding: "3px 10px", borderRadius: "9999px" }}>
-                      New
-                    </span>
-                  ) : (
-                    <span style={{ color: "#10b981", fontWeight: 700, fontSize: "12px", background: "#ecfdf5", padding: "3px 10px", borderRadius: "9999px" }}>
-                      {r.trend}
+          liveRequests.length > 0 ? (
+            <DataTable
+              rows={liveRequests}
+              searchable={false}
+              columns={[
+                {
+                  key: "product_name",
+                  label: "Requested Product",
+                  render: (r) => <strong>{r.product_name}</strong>,
+                },
+                {
+                  key: "category",
+                  label: "Category",
+                  render: (r) => (
+                    <span style={{ fontSize: "12px", background: "#f1f5f9", padding: "3px 8px", borderRadius: "4px" }}>
+                      {r.category || "General"}
                     </span>
                   ),
-              },
-            ]}
-          />
+                },
+                {
+                  key: "request_count",
+                  label: "Inquiries",
+                  numeric: true,
+                  render: (r) => <strong>{r.request_count}</strong>,
+                },
+                {
+                  key: "status",
+                  label: "Status",
+                  render: (r) => (
+                    <span style={{ color: "#10b981", fontWeight: 700, fontSize: "12px", background: "#ecfdf5", padding: "3px 10px", borderRadius: "9999px" }}>
+                      {r.status || "Logged"}
+                    </span>
+                  ),
+                },
+              ]}
+            />
+          ) : (
+            <div style={{ padding: "40px 20px", textAlign: "center", color: "#64748b" }}>
+              <Sparkles size={32} style={{ margin: "0 auto 10px", color: "#94a3b8" }} />
+              <h4 style={{ margin: "0 0 4px", color: "#0f172a" }}>No Customer Requests Logged Yet</h4>
+              <p style={{ fontSize: "13px", margin: "0 0 16px" }}>
+                Capture customer inquiries for products you do not stock to identify high-margin new opportunities.
+              </p>
+              <button
+                type="button"
+                className="upload-invoice-btn"
+                onClick={() => setModalOpen(true)}
+              >
+                Log First Customer Request
+              </button>
+            </div>
+          )
         )}
 
         {tab === "indicators" && (
           <div style={{ padding: "8px 0" }}>
             <DataTable
-              rows={[
+              rows={liveSignals.length > 0 ? liveSignals.map((s: any) => ({
+                indicator: s.title || s.indicator,
+                category: s.category || "Retail",
+                impact: s.impact_summary || s.impact || "+25% projected",
+                source: s.source || "Regional Market Cycle",
+              })) : [
                 { indicator: "Diwali & Festival Season", category: "Sweets & Dry Fruits", impact: "+45% projected sales", source: "Verified Trade Calendar" },
                 { indicator: "Monsoon Season Essentials", category: "Tea, Coffee, Hot Beverages", impact: "+25% seasonal surge", source: "Regional Sales Trends" },
                 { indicator: "Local School Reopening", category: "Stationery & Snacks", impact: "+35% velocity surge", source: "Local Academic Cycle" },
@@ -325,35 +349,66 @@ export function LocalDemandIntelligence() {
 
         {tab === "opportunities" && (
           <div style={{ padding: "8px 0" }}>
-            <DataTable
-              rows={[
-                { product: "Organic Jaggery Powder (1 kg)", potential: "High Margin", score: "88/100", recommendation: "Order trial pack of 12 units" },
-                { product: "Cold Pressed Coconut Oil (500 ml)", potential: "Premium Segment", score: "82/100", recommendation: "Stock 6 units alongside regular oils" },
-                { product: "Millet Noodles (Pack of 4)", potential: "Healthy Choice", score: "79/100", recommendation: "Add to customer checkout display" },
-              ]}
-              searchable={false}
-              columns={[
-                { key: "product", label: "Opportunity Item", render: (o) => <strong>{o.product}</strong> },
-                { key: "potential", label: "Market Potential" },
-                { key: "score", label: "Opportunity Score", render: (o) => <span style={{ color: "#2563eb", fontWeight: 700 }}>★ {o.score}</span> },
-                { key: "recommendation", label: "Suggested Action" },
-              ]}
-            />
+            {liveOpportunities.length > 0 ? (
+              <DataTable
+                rows={liveOpportunities}
+                searchable={false}
+                columns={[
+                  { key: "product_name", label: "Opportunity Item", render: (o) => <strong>{o.product_name}</strong> },
+                  { key: "category", label: "Category", render: (o) => o.category || "General" },
+                  { key: "opportunity_score", label: "Score", render: (o) => <span style={{ color: "#2563eb", fontWeight: 700 }}>★ {o.opportunity_score}/100</span> },
+                  {
+                    key: "priority",
+                    label: "Priority",
+                    render: (o) => (
+                      <span style={{
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        textTransform: "capitalize",
+                        color: o.priority === "high" ? "#dc2626" : o.priority === "medium" ? "#d97706" : "#2563eb",
+                        background: o.priority === "high" ? "#fef2f2" : o.priority === "medium" ? "#fffbeb" : "#eff6ff",
+                        padding: "3px 8px",
+                        borderRadius: "4px"
+                      }}>
+                        {o.priority || "Normal"}
+                      </span>
+                    ),
+                  },
+                  { key: "action_summary", label: "Suggested Action", render: (o) => o.action_summary || o.recommendation || "Trial stocking recommended" },
+                ]}
+              />
+            ) : (
+              <div style={{ padding: "40px 20px", textAlign: "center", color: "#64748b" }}>
+                <Sparkles size={32} style={{ margin: "0 auto 10px", color: "#94a3b8" }} />
+                <h4 style={{ margin: "0 0 4px", color: "#0f172a" }}>Opportunities Calculated from Customer Demand</h4>
+                <p style={{ fontSize: "13px", margin: 0 }}>
+                  As shoppers ask for unstocked products, AI scores frequency, margins, and trial quantities here.
+                </p>
+              </div>
+            )}
           </div>
         )}
       </div>
 
       {modalOpen && (
         <div className="modal-overlay">
-          <div className="modal-box">
+          <div className="modal-box" style={{ maxWidth: "440px" }}>
             <h3 style={{ marginBottom: "16px", fontSize: "18px" }}>Log Customer Request</h3>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
                 setSaving(true);
                 try {
-                  await w.api("/local-demand/requests", "POST", formData);
-                  w.setNotice("Customer demand request logged.");
+                  const payload = {
+                    product_name: formData.product_name,
+                    category: formData.category || "Staples & Grains",
+                    request_count: Number(formData.request_count) || 1,
+                    requested_qty: Number(formData.requested_qty) || 1,
+                    estimated_sell_price: formData.estimated_sell_price ? Number(formData.estimated_sell_price) : null,
+                    customer_notes: formData.customer_notes || "",
+                  };
+                  await w.api("/local-demand/requests", "POST", payload);
+                  w.setNotice(`Customer demand request logged for ${formData.product_name}.`);
                   setModalOpen(false);
                   resource.reload();
                 } catch (err: any) {
@@ -368,14 +423,51 @@ export function LocalDemandIntelligence() {
                 Product Name *
                 <input
                   required
-                  placeholder="e.g. Bournvita 500g"
+                  placeholder="e.g. Organic Mustard Oil 1L, Bournvita 500g"
                   value={formData.product_name}
                   onChange={(e) => setFormData({ ...formData, product_name: e.target.value })}
                 />
               </label>
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+
+              <label>
+                Category
+                <select
+                  value={formData.category}
+                  onChange={(e) => setFormData({ ...formData, category: e.target.value })}
+                >
+                  <option value="Staples & Grains">Staples & Grains</option>
+                  <option value="Dairy & Beverages">Dairy & Beverages</option>
+                  <option value="Snacks & Bakery">Snacks & Bakery</option>
+                  <option value="Personal Care">Personal Care</option>
+                  <option value="General Retail">General Retail</option>
+                </select>
+              </label>
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                <label>
+                  Customer Inquiries
+                  <input
+                    type="number"
+                    min="1"
+                    value={formData.request_count}
+                    onChange={(e) => setFormData({ ...formData, request_count: Number(e.target.value) })}
+                  />
+                </label>
+                <label>
+                  Est. Selling Price (₹)
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="Optional"
+                    value={formData.estimated_sell_price}
+                    onChange={(e) => setFormData({ ...formData, estimated_sell_price: e.target.value })}
+                  />
+                </label>
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "8px" }}>
                 <Button variant="secondary" onClick={() => setModalOpen(false)}>Cancel</Button>
-                <Button type="submit" disabled={saving}>{saving ? "Saving..." : "Save"}</Button>
+                <Button type="submit" disabled={saving}>{saving ? "Saving..." : "Save Request"}</Button>
               </div>
             </form>
           </div>
@@ -397,22 +489,14 @@ export function AIBusinessAssistant() {
       sender: "user" | "assistant";
       text: string;
       items?: string[];
-      cost?: string;
-      topItems?: string;
+      evidence?: any;
+      citations?: string[];
+      action_link?: string;
     }>
   >([
     {
-      sender: "user",
-      text: "Which products should I reorder this week?",
-    },
-    {
       sender: "assistant",
-      text: "Based on your store records:",
-      items: [
-        "8 products are below reorder level",
-        "Estimated purchase cost: ₹12,175",
-        "Top items: Aashirvaad Atta, Fortune Oil, Amul Butter",
-      ],
+      text: "Hello! I am your AI Procurement & Business Assistant, strictly grounded in your verified store records. Ask me anything about low stock, price hikes, supplier quotes, or customer demand in English, Telugu, or Hindi.",
     },
   ]);
 
@@ -430,6 +514,9 @@ export function AIBusinessAssistant() {
         {
           sender: "assistant",
           text: res.response || "Based on your store records, here is the verified assessment:",
+          evidence: res.evidence,
+          citations: res.citations,
+          action_link: res.action_link,
         },
       ]);
     } catch (err: any) {
@@ -472,29 +559,65 @@ export function AIBusinessAssistant() {
                 </div>
               ) : (
                 <div className="chat-bubble-bot">
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "10px" }}>
-                    <div style={{ width: "24px", height: "24px", borderRadius: "50%", background: "#eff6ff", color: "#2563eb", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                  <div style={{ display: "flex", alignItems: "flex-start", gap: "10px", marginBottom: "10px" }}>
+                    <div style={{ width: "24px", height: "24px", minWidth: "24px", borderRadius: "50%", background: "#eff6ff", color: "#2563eb", display: "flex", alignItems: "center", justifyContent: "center", marginTop: "2px" }}>
                       <Bot size={14} />
                     </div>
-                    <strong>{m.text}</strong>
+                    <div style={{ flex: 1, fontSize: "14px", lineHeight: 1.6, color: "#1e293b" }}>
+                      {m.text}
+                    </div>
                   </div>
-                  {m.items && (
-                    <ul style={{ margin: "0 0 14px", paddingLeft: "18px", color: "#334155", lineHeight: 1.7 }}>
-                      {m.items.map((item, i) => (
-                        <li key={i}>{item}</li>
-                      ))}
-                    </ul>
+
+                  {/* Evidence View */}
+                  {m.evidence && (
+                    <div style={{ margin: "10px 0", padding: "10px 14px", background: "#f8fafc", borderRadius: "8px", border: "1px solid #e2e8f0", fontSize: "12.5px" }}>
+                      <div style={{ fontWeight: 600, color: "#475569", marginBottom: "6px", textTransform: "uppercase", fontSize: "11px", letterSpacing: "0.5px" }}>
+                        Verified Store Evidence
+                      </div>
+                      {Array.isArray(m.evidence) ? (
+                        <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                          {m.evidence.map((ev: any, i: number) => (
+                            <div key={i} style={{ display: "flex", justifyContent: "space-between", borderBottom: i < m.evidence.length - 1 ? "1px solid #edf2f7" : "none", paddingBottom: "4px" }}>
+                              <span style={{ fontWeight: 600, color: "#0f172a" }}>{ev.Product || ev.product || ev.Name || Object.values(ev)[0]}</span>
+                              <span style={{ color: "#2563eb", fontWeight: 500 }}>{ev["Current Stock"] || ev["Suggested Reorder"] || ev["Best Rate"] || Object.values(ev)[1] || ""}</span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : typeof m.evidence === "object" ? (
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "8px" }}>
+                          {Object.entries(m.evidence).map(([k, v]: [string, any], i: number) => (
+                            <div key={i} style={{ background: "#ffffff", padding: "6px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                              <div style={{ fontSize: "11px", color: "#64748b" }}>{k}</div>
+                              <div style={{ fontWeight: 600, color: "#0f172a", fontSize: "13px" }}>{String(v)}</div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
                   )}
+
+                  {/* Citations */}
+                  {Array.isArray(m.citations) && m.citations.length > 0 && (
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", margin: "6px 0 10px" }}>
+                      <span style={{ fontSize: "11px", color: "#64748b" }}>Citations:</span>
+                      {m.citations.map((c: string, ci: number) => (
+                        <span key={ci} style={{ fontSize: "11px", background: "#ecfdf5", color: "#059669", padding: "2px 8px", borderRadius: "9999px", fontWeight: 500 }}>
+                          ✓ {c}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
                   <div className="chat-action-pills">
-                    <Link href="/purchasing/planner" className="chat-action-btn">
-                      View Recommendation
+                    <Link href={m.action_link || "/purchasing/planner"} className="chat-action-btn">
+                      View In System
                     </Link>
                     <button
                       type="button"
                       className="chat-action-btn"
-                      onClick={() => handleSend("Explain the reorder calculation in detail")}
+                      onClick={() => handleSend("Explain this calculation in detail")}
                     >
-                      Explain in Detail
+                      Explain Details
                     </button>
                   </div>
                 </div>

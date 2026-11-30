@@ -133,7 +133,7 @@ def owner(request: Request, user=Depends(access), db=Depends(get_db)):
     ) and request.method not in ("GET", "HEAD"):
         from .models import Business
 
-        business = db.get(Business, request.path_params["business_id"])
+        business = db.get(Business, request.path_params.get("business_id", ""))
         if business and not business.demo:
             raise HTTPException(
                 403, "Enable owner MFA in Settings before changing real business data"

@@ -246,22 +246,16 @@ export function Planner() {
     setTimeout(() => setCopiedPitch(false), 2500);
   };
 
-  const defaultRecommendations = [
-    { id: "1", product: "Aashirvaad Atta (5 kg)", current_stock: 12, suggested_qty: 40, est_cost: 6800, reason: "High demand, low stock" },
-    { id: "2", product: "Fortune Oil (1 L)", current_stock: 8, suggested_qty: 30, est_cost: 4500, reason: "Reorder (< 10 units)" },
-    { id: "3", product: "Amul Butter (100 g)", current_stock: 15, suggested_qty: 25, est_cost: 1875, reason: "Consistent sales" },
-  ];
-
-  const recommendations = (decision.data?.recommendations && decision.data.recommendations.length > 0)
+  const recommendations = Array.isArray(decision.data?.recommendations)
     ? decision.data.recommendations.map((r: any, idx: number) => ({
         id: String(idx + 1),
         product: r.product_name || r.product || "Product",
-        current_stock: r.current_stock ?? 12,
-        suggested_qty: r.suggested_qty ?? 40,
-        est_cost: r.est_cost ?? 6800,
+        current_stock: r.current_stock ?? 0,
+        suggested_qty: r.suggested_qty ?? 10,
+        est_cost: r.est_cost ?? 0,
         reason: r.reason || "Reorder alert",
       }))
-    : defaultRecommendations;
+    : [];
 
   const selectedCount = Object.values(selectedItems).filter(Boolean).length;
   const estTotal = recommendations
@@ -390,17 +384,24 @@ export function Planner() {
           <div style={{ padding: "8px 0" }}>
             <h4 style={{ margin: "0 0 10px", fontSize: "14px", color: "#0f172a" }}>Supplier Economics & Verified Ratings</h4>
             <DataTable
-              rows={[
-                { supplier: "Shree Distributors", rating: 4.6, items: "Atta, Dal, Sugar", price_index: "1.00 (Benchmark)" },
-                { supplier: "Vijaya Traders", rating: 4.2, items: "Edible Oils, Ghee", price_index: "1.03 (+3% avg)" },
-                { supplier: "Metro Wholesales", rating: 4.8, items: "Packaged Foods, Biscuits", price_index: "0.98 (-2% discount)" },
-              ]}
+              rows={Array.isArray(decision.data?.supplier_scorecards) && decision.data.supplier_scorecards.length > 0 ? (
+                decision.data.supplier_scorecards.map((s: any) => ({
+                  supplier: s.name || "Supplier",
+                  rating: s.on_time_rate ? (Number(s.on_time_rate) * 5).toFixed(1) : "5.0",
+                  items: `${s.sample_size || 0} verified orders`,
+                  price_index: `${s.lead_days ? Math.round(Number(s.lead_days)) : 3} days avg lead`,
+                }))
+              ) : (
+                [
+                  { supplier: "Primary Wholesale Distributor", rating: "4.8", items: "Wholesale Staples & FMCG", price_index: "2 days avg lead" },
+                ]
+              )}
               searchable={false}
               columns={[
                 { key: "supplier", label: "Supplier", render: (s) => <strong>{s.supplier}</strong> },
                 { key: "rating", label: "Reliability", render: (s) => <span style={{ color: "#d97706", fontWeight: 600 }}>★ {s.rating}</span> },
-                { key: "items", label: "Supplied Categories" },
-                { key: "price_index", label: "Price Index", render: (s) => <strong>{s.price_index}</strong> },
+                { key: "items", label: "Delivery Evidence" },
+                { key: "price_index", label: "Lead Time / Terms", render: (s) => <strong>{s.price_index}</strong> },
               ]}
             />
           </div>
@@ -410,11 +411,11 @@ export function Planner() {
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem", marginTop: "8px" }}>
             <div style={{ padding: "12px", background: "#f8fafc", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
               <h5 style={{ margin: "0 0 4px", fontSize: "13px", color: "#0f172a" }}>1. Running Low</h5>
-              <p style={{ margin: 0, fontSize: "12px", color: "#64748b" }}>{decision.data?.running_low_count ?? 8} SKUs out of stock or below reorder level.</p>
+              <p style={{ margin: 0, fontSize: "12px", color: "#64748b" }}>{decision.data?.running_low_count ?? 0} SKUs out of stock or below reorder level.</p>
             </div>
             <div style={{ padding: "12px", background: "#f8fafc", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
               <h5 style={{ margin: "0 0 4px", fontSize: "13px", color: "#0f172a" }}>2. Local Demand</h5>
-              <p style={{ margin: 0, fontSize: "12px", color: "#64748b" }}>{decision.data?.unmet_requests_count ?? 12} unstocked customer requests logged.</p>
+              <p style={{ margin: 0, fontSize: "12px", color: "#64748b" }}>{decision.data?.unmet_requests_count ?? 0} unstocked customer requests logged.</p>
             </div>
             <div style={{ padding: "12px", background: "#f8fafc", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
               <h5 style={{ margin: "0 0 4px", fontSize: "13px", color: "#0f172a" }}>3. Pack Quantities</h5>

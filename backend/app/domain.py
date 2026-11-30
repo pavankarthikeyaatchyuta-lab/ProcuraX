@@ -1122,7 +1122,7 @@ def ai_assistant_query(db, business, query, language="en"):
     # Determine intent
     is_price_hike = any(k in q for k in ["price increase", "cost increase", "increased", "expensive", "hike", "rose", "ధర పెరిగింది", "భావం పెరిగింది", "भाव बढ़ा", "दाम बढ़ा", "रेट बढ़ा"])
     is_lowest_supplier = any(k in q for k in ["lowest supplier", "cheapest supplier", "best price", "lowest cost", "cheaper", "సప్లయర్", "తక్కువ ధర", "సౌక", "सबसे सस्ता", "किफायती", "सप्लायर"])
-    is_reorder = any(k in q for k in ["reorder", "running low", "stockout", "what to buy", "order today", "need to buy", "ఆర్డర్", "స్టాక్ తక్కువ", "కొనాలి", "ఆరడర", "खरीदना", "कम स्टॉक", "दोबारा ऑर्डर", "दोबारा आर्डर", "आर्डर", "ऑर्डर"])
+    is_reorder = any(k in q for k in ["reorder", "low stock", "low-stock", "running low", "stockout", "out of stock", "shortage", "need stock", "what to buy", "order today", "need to buy", "ఆర్డర్", "స్టాక్ తక్కువ", "కొనాలి", "ఆరడర", "खरीदना", "कम स्टॉक", "दोबारा ऑर्डर", "दोबारा आर्डर", "आर्डर", "ऑर्डर"])
     is_top_sales = any(k in q for k in ["highest sales", "top sales", "best seller", "selling most", "fastest", "ఎక్కువ అమ్మకాలు", "సేల్స్", "सबसे ज्यादा बिक्री", "टॉप सेलिंग", "ज्यादा बिका"])
     is_declining_margin = any(k in q for k in ["declining margin", "margin drop", "profit leak", "margin", "losing profit", "loss", "మార్జిన్ తగ్గింది", "లాభం తగ్గింది", "నష్టం", "मार्जिन कम", "मुनाफा कम", "नुकसान"])
     is_unmet_demand = any(k in q for k in ["customer request", "unstocked", "missing product", "what customers want", "unmet", "గ్రాహకులు", "కస్టమర్ కోరినవి", "స్టాక్ లేనివి", "ग्राहक की मांग", "जो स्टॉक में नहीं"])
@@ -1446,14 +1446,56 @@ def unified_decision_summary(db, business, budget=D("25000")):
                 })
                 break
 
+    recs = []
+    if recommended_lines:
+        for idx, rl in enumerate(recommended_lines):
+            p = next((x for x in products if x.id == rl.get("product_id")), None)
+            recs.append({
+                "id": str(idx + 1),
+                "product_id": rl.get("product_id"),
+                "product_name": rl.get("product_name") or (p.name if p else "Product"),
+                "current_stock": float(stocks.get(rl.get("product_id"), {}).get("available", 0)),
+                "suggested_qty": float(rl.get("units") or rl.get("qty", 10)),
+                "est_cost": float(rl.get("cash_spend", 0)),
+                "reason": "Optimal replenishment (budget & velocity)",
+                "supplier_name": rl.get("supplier_name", "Primary Supplier"),
+            })
+    else:
+        # Build live recommendations from low stock and out-of-stock items
+        low_stock_products = [p for p in products if dec(stocks.get(p.id, {}).get("available", "0")) <= D("10")]
+        running_budget = dec(budget)
+        for idx, p in enumerate(low_stock_products):
+            avail = dec(stocks.get(p.id, {}).get("available", "0"))
+            unit_cost = dec(p.sell_price) * D("0.8") if p.sell_price else D("100")
+            p_quotes = [q for q in quotes if q.product_id == p.id]
+            if p_quotes:
+                unit_cost = p_quotes[0].unit_cost
+            pack = dec(p.pack) if p.pack and dec(p.pack) > 0 else D("1")
+            needed = max(D("20"), pack * D("2"))
+            cost = needed * unit_cost
+            if running_budget >= cost or not recs:
+                supp_name = suppliers.get(p_quotes[0].supplier_id, Supplier(name="Wholesale Supplier")).name if p_quotes else "Wholesale Supplier"
+                recs.append({
+                    "id": str(idx + 1),
+                    "product_id": p.id,
+                    "product_name": p.name,
+                    "current_stock": float(avail),
+                    "suggested_qty": float(needed),
+                    "est_cost": float(cost),
+                    "reason": "Out of stock - reorder urgent" if avail <= ZERO else "Low stock alert",
+                    "supplier_name": supp_name,
+                })
+                running_budget = max(ZERO, running_budget - cost)
+
     return {
         "budget": str(budget),
-        "total_spend": str(sum((dec(l["cash_spend"]) for l in recommended_lines), ZERO)),
+        "total_spend": str(sum((r["est_cost"] for r in recs), 0.0)),
         "running_low_count": len(running_low),
         "running_low_preview": running_low[:4],
         "unmet_requests_count": len(requested_items),
         "unmet_requests_preview": requested_items[:4],
-        "recommended_lines_count": len(recommended_lines),
+        "recommended_lines_count": len(recs),
+        "recommendations": recs,
         "supplier_scorecards": cards,
         "negotiation_insights": negotiation_points[:5],
     }

@@ -1,9 +1,9 @@
 'use client';
 import {useRouter} from 'next/navigation';
-import {useEffect} from 'react';
+import {useEffect, useState} from 'react';
 import {ShieldCheck,Check} from 'lucide-react';
 import {useWorkspace} from '../../components/workspace';
-import {Form} from '../../components/ui';
+import {ErrorBox} from '../../components/ui';
 
 function ProcuraXLogo() {
   return (
@@ -34,7 +34,34 @@ function ProcuraXLogo() {
 
 export default function Login(){
   const {me,profile}=useWorkspace(),router=useRouter();
+  const [email, setEmail] = useState('owner@vyaya.local');
+  const [password, setPassword] = useState('password123');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
   useEffect(()=>{if(me)router.replace('/overview')},[me,router]);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch('/api/v1/auth/login', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ email, password }),
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.detail || 'Invalid email or password');
+      await profile();
+      router.push('/overview');
+    } catch (err: any) {
+      setError(err.message || 'Failed to sign in');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="login-page">
       <section className="login-intro">
@@ -62,25 +89,38 @@ export default function Login(){
           <span className="secure-label"><ShieldCheck size={16}/>Secure workspace</span>
           <h2>Welcome to ProcuraX</h2>
           <p>Sign in to manage your procurement intelligence.</p>
-          <Form
-            button="Sign in"
-            fields={[
-              {key:'email',label:'Email address',type:'email',required:true},
-              {key:'password',label:'Password',type:'password',required:true}
-            ]}
-            onSubmit={async values=>{
-              const response=await fetch('/api/v1/auth/login',{
-                method:'POST',
-                headers:{'Content-Type':'application/json'},
-                body:JSON.stringify(values)
-              });
-              const body=await response.json();
-              if(!response.ok)throw new Error(body.detail);
-              await profile();
-              router.push('/overview');
-            }}
-          />
-          <div className="login-footnote">
+          <form onSubmit={handleSubmit} style={{display: 'flex', flexDirection: 'column', gap: '14px', marginTop: '16px'}}>
+            <label style={{display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '13px', fontWeight: 500, color: '#334155'}}>
+              Email address
+              <input
+                type="email"
+                required
+                style={{minHeight: '40px', padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '14px'}}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+            </label>
+            <label style={{display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '13px', fontWeight: 500, color: '#334155'}}>
+              Password
+              <input
+                type="password"
+                required
+                style={{minHeight: '40px', padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '14px'}}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+            </label>
+            {error && <ErrorBox error={error} />}
+            <button
+              type="submit"
+              disabled={busy}
+              className="upload-invoice-btn"
+              style={{minHeight: '42px', justifyContent: 'center', fontSize: '14px', fontWeight: 600, marginTop: '4px'}}
+            >
+              {busy ? 'Signing in...' : 'Sign in'}
+            </button>
+          </form>
+          <div className="login-footnote" style={{marginTop: '20px'}}>
             Demo Credentials: <strong>owner@vyaya.local</strong> / <strong>password123</strong><br/>
             Your business records stay isolated and securely stored in your local workspace.
           </div>

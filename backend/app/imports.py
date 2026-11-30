@@ -447,30 +447,69 @@ def commit_import(db, business, job, mapping, actor):
 
 
 def einvoice(raw):
-    seller, doc = raw.get("SellerDtls", {}), raw.get("DocDtls", {})
+    if not isinstance(raw, dict):
+        raw = {}
+    if "SellerDtls" in raw or "DocDtls" in raw:
+        seller, doc = raw.get("SellerDtls", {}), raw.get("DocDtls", {})
+        dt = doc.get("Dt", "")
+        parsed_dt = ""
+        if dt:
+            for fmt in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"):
+                try:
+                    parsed_dt = datetime.strptime(dt, fmt).date().isoformat()
+                    break
+                except Exception:
+                    pass
+            if not parsed_dt:
+                parsed_dt = str(dt)
+        return {
+            "supplier_name": seller.get("LglNm", ""),
+            "supplier_gstin": seller.get("Gstin", ""),
+            "invoice_no": doc.get("No", ""),
+            "date": parsed_dt,
+            "total": str(raw.get("ValDtls", {}).get("TotInvVal", 0)),
+            "irn": raw.get("Irn"),
+            "acknowledgement": {"AckNo": raw.get("AckNo"), "AckDt": raw.get("AckDt")},
+            "source_json": raw,
+            "lines": [
+                {
+                    "raw_description": l.get("PrdDesc", ""),
+                    "qty": str(l.get("Qty", 0)),
+                    "unit": l.get("Unit", ""),
+                    "rate": str(l.get("UnitPrice", 0)),
+                    "discount": str(l.get("Discount", 0)),
+                    "tax_pct": str(l.get("GstRt", 0)),
+                    "freight": "0",
+                    "confidence": 1,
+                    "product_id": "",
+                }
+                for l in raw.get("ItemList", [])
+            ],
+        }
+
+    # Support generic structured invoice JSON payloads
+    items = raw.get("lines", raw.get("items", raw.get("line_items", [])))
     return {
-        "supplier_name": seller.get("LglNm", ""),
-        "supplier_gstin": seller.get("Gstin", ""),
-        "invoice_no": doc.get("No", ""),
-        "date": datetime.strptime(doc["Dt"], "%d/%m/%Y").date().isoformat()
-        if doc.get("Dt")
-        else "",
-        "total": str(raw.get("ValDtls", {}).get("TotInvVal", 0)),
-        "irn": raw.get("Irn"),
-        "acknowledgement": {"AckNo": raw.get("AckNo"), "AckDt": raw.get("AckDt")},
+        "supplier_name": raw.get("supplier_name", raw.get("vendor", raw.get("supplier", ""))),
+        "supplier_gstin": raw.get("supplier_gstin", raw.get("gstin", "")),
+        "invoice_no": str(raw.get("invoice_no", raw.get("invoice_id", raw.get("number", "")))),
+        "date": str(raw.get("date", raw.get("invoice_date", ""))),
+        "total": str(raw.get("total", raw.get("total_amount", 0))),
+        "irn": raw.get("irn"),
+        "acknowledgement": raw.get("acknowledgement", {}),
         "source_json": raw,
         "lines": [
             {
-                "raw_description": l.get("PrdDesc", ""),
-                "qty": str(l.get("Qty", 0)),
-                "unit": l.get("Unit", ""),
-                "rate": str(l.get("UnitPrice", 0)),
-                "discount": str(l.get("Discount", 0)),
-                "tax_pct": str(l.get("GstRt", 0)),
-                "freight": "0",
-                "confidence": 1,
-                "product_id": "",
+                "raw_description": l.get("raw_description", l.get("name", l.get("description", ""))),
+                "qty": str(l.get("qty", l.get("quantity", 1))),
+                "unit": l.get("unit", "NOS"),
+                "rate": str(l.get("rate", l.get("unit_price", l.get("price", 0)))),
+                "discount": str(l.get("discount", 0)),
+                "tax_pct": str(l.get("tax_pct", l.get("tax", l.get("gst", 0)))),
+                "freight": str(l.get("freight", 0)),
+                "confidence": float(l.get("confidence", 1.0)),
+                "product_id": l.get("product_id", ""),
             }
-            for l in raw.get("ItemList", [])
+            for l in (items if isinstance(items, list) else [])
         ],
     }

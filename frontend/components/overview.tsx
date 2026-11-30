@@ -187,15 +187,22 @@ export function Overview() {
 
   const demandRequestsCount = demand.data?.requests?.length ?? 0;
 
-  // Monthly purchase trends mock or dynamic
-  const trendMonths = [
-    { month: "Jul", value: "₹1.8L", heightPercent: 45 },
-    { month: "Aug", value: "₹2.2L", heightPercent: 55 },
-    { month: "Sep", value: "₹2.5L", heightPercent: 63 },
-    { month: "Oct", value: "₹2.1L", heightPercent: 52 },
-    { month: "Nov", value: "₹2.9L", heightPercent: 72 },
-    { month: "Dec", value: "₹3.4L", heightPercent: 88 },
-  ];
+  // Dynamic monthly purchase trends from verified invoice transactions
+  const spendTrend = Array.isArray(r.spend_trend) ? r.spend_trend : [];
+  const maxSpend = Math.max(...spendTrend.map((t: any) => Number(t.amount) || 0), 0);
+  const trendMonths = spendTrend.length > 0
+    ? spendTrend.slice(trendPeriod === "12m" ? -12 : -6).map((t: any) => {
+        const amt = Number(t.amount) || 0;
+        const [, m] = (t.month || "").split("-");
+        const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        const monthLabel = m ? monthNames[parseInt(m, 10) - 1] || t.month : t.month;
+        return {
+          month: monthLabel,
+          value: money(amt),
+          heightPercent: maxSpend > 0 ? Math.max(10, Math.round((amt / maxSpend) * 100)) : 10,
+        };
+      })
+    : [];
 
   return (
     <div className="overview-page">
@@ -398,23 +405,29 @@ export function Overview() {
 
           <div className="trend-chart-container">
             <div className="trend-y-axis">
-              <span>₹4.0L</span>
-              <span>₹3.0L</span>
-              <span>₹2.0L</span>
-              <span>₹1.0L</span>
+              <span>{maxSpend > 0 ? money(maxSpend) : "₹1.0L"}</span>
+              <span>{maxSpend > 0 ? money(maxSpend * 0.75) : "₹75K"}</span>
+              <span>{maxSpend > 0 ? money(maxSpend * 0.5) : "₹50K"}</span>
+              <span>{maxSpend > 0 ? money(maxSpend * 0.25) : "₹25K"}</span>
               <span>₹0</span>
             </div>
-            <div className="trend-bars-wrapper">
-              {trendMonths.map((bar) => (
-                <div key={bar.month} className="trend-bar-col" title={`${bar.month}: ${bar.value}`}>
-                  <div
-                    className="trend-bar-fill"
-                    style={{ height: `${bar.heightPercent}%` }}
-                  />
-                  <span>{bar.month}</span>
-                </div>
-              ))}
-            </div>
+            {trendMonths.length > 0 ? (
+              <div className="trend-bars-wrapper">
+                {trendMonths.map((bar: any) => (
+                  <div key={bar.month} className="trend-bar-col" title={`${bar.month}: ${bar.value}`}>
+                    <div
+                      className="trend-bar-fill"
+                      style={{ height: `${bar.heightPercent}%` }}
+                    />
+                    <span>{bar.month}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "#64748b", fontSize: "13px" }}>
+                No purchase transactions recorded in this period yet.
+              </div>
+            )}
           </div>
         </div>
 

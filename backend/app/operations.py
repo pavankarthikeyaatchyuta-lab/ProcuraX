@@ -49,7 +49,7 @@ def require_role(request, *roles):
         "GET",
         "HEAD",
     ):
-        if not request.state.session.mfa_verified:
+        if not getattr(request.state.session, "mfa_verified", False):
             # Demonstration workspaces intentionally permit the seeded owner.
             if not getattr(request.state, "demo", False):
                 raise HTTPException(

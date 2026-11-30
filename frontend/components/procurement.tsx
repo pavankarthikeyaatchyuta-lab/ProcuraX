@@ -12,6 +12,7 @@ import {
   FileText,
   Trash2,
   ArrowUpRight,
+  Package,
 } from "lucide-react";
 import {
   useWorkspace,
@@ -850,23 +851,16 @@ export function Receiving() {
       setLoadedPo(found);
       setItems(
         (found.lines || []).map((l: any) => ({
+          line_id: l.id,
           name: l.product_name || l.name || "Product",
-          ordered: Number(l.qty || 50),
-          received: Number(l.qty || 50),
+          ordered: Number(l.qty || 0),
+          received: Number(l.qty || 0),
           status: "complete",
         }))
       );
     } else {
-      // Demo fallback matching the screenshot
-      setLoadedPo({
-        number: "PO-2025-0148",
-        supplier_name: "Shree Distributors",
-      });
-      setItems([
-        { name: "Parle-G (800 g)", ordered: 50, received: 50, status: "complete" },
-        { name: "Maggi (70 g)", ordered: 100, received: 100, status: "complete" },
-        { name: "Colgate (100 g)", ordered: 40, received: 40, status: "complete" },
-      ]);
+      setLoadedPo(null);
+      setItems([]);
     }
   };
 
@@ -874,8 +868,6 @@ export function Receiving() {
     if (poList.length > 0 && !selectedPo) {
       setSelectedPo(poList[0].id);
       handleLoadPo(poList[0].id);
-    } else if (poList.length === 0 && !loadedPo) {
-      handleLoadPo("mock");
     }
   }, [poList]);
 
@@ -907,19 +899,39 @@ export function Receiving() {
                 </option>
               ))
             ) : (
-              <option value="mock">PO-2025-0148 — Shree Distributors</option>
+              <option value="">No open purchase orders</option>
             )}
           </select>
           <button
             type="button"
             className="upload-invoice-btn"
             style={{ padding: "8px 16px" }}
+            disabled={!selectedPo}
             onClick={() => handleLoadPo(selectedPo)}
           >
             Load Items
           </button>
         </div>
       </div>
+
+      {!loadedPo && (
+        <div className="card-panel" style={{ padding: "32px", textAlign: "center", color: "#64748b" }}>
+          <Package size={32} style={{ margin: "0 auto 12px", color: "#94a3b8" }} />
+          <h3 style={{ fontSize: "15px", fontWeight: 600, color: "#1e293b", margin: "0 0 6px" }}>
+            {poList.length === 0 ? "No Active Purchase Orders" : "Select an Order to Receive"}
+          </h3>
+          <p style={{ fontSize: "13px", margin: "0 0 16px" }}>
+            {poList.length === 0
+              ? "All purchase orders have been received or none have been placed yet. Generate a PO in the Replenishment Planner to receive goods."
+              : "Choose an active purchase order from the dropdown above and click 'Load Items' to record delivered goods."}
+          </p>
+          {poList.length === 0 && (
+            <Link href="/purchasing/planner" className="upload-invoice-btn" style={{ display: "inline-flex" }}>
+              Go to Replenishment Planner
+            </Link>
+          )}
+        </div>
+      )}
 
       {loadedPo && (
         <div className="card-panel">
@@ -929,10 +941,17 @@ export function Receiving() {
                 <Truck size={18} />
               </div>
               <div className="panel-title-text">
-                <h3>{loadedPo.number || "PO-2025-0148"} — Items Verification</h3>
-                <p>Supplier: {loadedPo.supplier_name || "Shree Distributors"}</p>
+                <h3>{loadedPo.number} — Items Verification</h3>
+                <p>Supplier: {loadedPo.supplier_name || "Supplier"}</p>
               </div>
             </div>
+            <Link
+              href={`/purchasing/orders/${loadedPo.id}/receive`}
+              className="button secondary"
+              style={{ fontSize: "12px", padding: "6px 12px" }}
+            >
+              Detailed Verification Mode
+            </Link>
           </div>
 
           <DataTable
@@ -993,22 +1012,12 @@ export function Receiving() {
             <Link href="/purchasing/orders" className="button secondary">
               Cancel
             </Link>
-            <button
-              type="button"
+            <Link
+              href={`/purchasing/orders/${loadedPo.id}/receive`}
               className="upload-invoice-btn"
-              disabled={confirming}
-              onClick={async () => {
-                setConfirming(true);
-                try {
-                  w.setNotice(`Receipt confirmed for ${loadedPo.number}. Stock updated automatically.`);
-                  setTimeout(() => setConfirming(false), 1000);
-                } catch {
-                  setConfirming(false);
-                }
-              }}
             >
-              {confirming ? "Updating Stock..." : "Confirm Receipt"}
-            </button>
+              Confirm & Post to Ledger
+            </Link>
           </div>
         </div>
       )}
