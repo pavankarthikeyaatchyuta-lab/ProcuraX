@@ -102,6 +102,12 @@ async def conflict(request, exc):
     )
 
 
+@app.get("/")
+def root():
+    return {"status": "ok", "service": "ProcuraX API", "docs": "/docs", "health": PREFIX + "/health"}
+
+
+@app.get("/health")
 @app.get(PREFIX + "/health")
 def health(db=Depends(get_db)):
     db.execute(text("SELECT 1"))
