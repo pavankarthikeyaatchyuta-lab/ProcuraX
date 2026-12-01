@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   Plus,
   ArrowRight,
@@ -207,16 +207,13 @@ export function LostSaleForm() {
 export function Planner() {
   const w = useWorkspace(),
     [budget, setBudget] = useState("50000"),
+    [appliedBudget, setAppliedBudget] = useState("50000"),
     [tab, setTab] = useState<"recommendations" | "comparison" | "details">("recommendations"),
-    [selectedItems, setSelectedItems] = useState<Record<string, boolean>>({
-      "1": true,
-      "2": true,
-      "3": true,
-    }),
+    [selectedItems, setSelectedItems] = useState<Record<string, boolean>>({}),
     baskets = useResource("/baskets"),
     suppliers = useResource("/suppliers"),
     payables = useResource("/workspace/payables"),
-    decision = useResource("/decision-engine?budget=" + (budget || "50000")),
+    decision = useResource("/decision-engine?budget=" + (appliedBudget || "50000")),
     action = useAction(async () => {
       await baskets.reload();
       await decision.reload();
@@ -248,7 +245,7 @@ export function Planner() {
 
   const recommendations = Array.isArray(decision.data?.recommendations)
     ? decision.data.recommendations.map((r: any, idx: number) => ({
-        id: String(idx + 1),
+        id: String(r.product_id || r.id || idx + 1),
         product: r.product_name || r.product || "Product",
         current_stock: r.current_stock ?? 0,
         suggested_qty: r.suggested_qty ?? 10,
@@ -257,7 +254,21 @@ export function Planner() {
       }))
     : [];
 
-  const selectedCount = Object.values(selectedItems).filter(Boolean).length;
+  useEffect(() => {
+    if (recommendations.length > 0) {
+      setSelectedItems((prev) => {
+        const next: Record<string, boolean> = {};
+        recommendations.forEach((r: any) => {
+          next[r.id] = prev[r.id] !== undefined ? prev[r.id] : true;
+        });
+        return next;
+      });
+    } else {
+      setSelectedItems({});
+    }
+  }, [decision.data]);
+
+  const selectedCount = recommendations.filter((r: any) => selectedItems[r.id]).length;
   const estTotal = recommendations
     .filter((r: any) => selectedItems[r.id])
     .reduce((sum: number, r: any) => sum + Number(r.est_cost), 0);
@@ -272,26 +283,36 @@ export function Planner() {
           </p>
         </div>
         <div className="overview-header-actions">
-          <div className="planner-header-budget">
+          <form
+            className="planner-header-budget"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const nextBudget = budget && Number(budget) > 0 ? budget : "50000";
+              setBudget(nextBudget);
+              if (nextBudget === appliedBudget) {
+                decision.reload();
+              } else {
+                setAppliedBudget(nextBudget);
+              }
+              w.setNotice(`Recalculated recommendations for ₹${Number(nextBudget).toLocaleString("en-IN")} budget.`);
+            }}
+          >
             <span className="budget-input-label">Budget (₹):</span>
             <input
               type="number"
+              min="1"
               className="budget-input-field"
               value={budget}
               onChange={(e) => setBudget(e.target.value)}
             />
             <button
-              type="button"
+              type="submit"
               className="upload-invoice-btn"
               style={{ padding: "6px 12px", fontSize: "12px" }}
-              onClick={() => {
-                action.run("/workspace/baskets", "POST", { budget: budget || "50000" }, "Recalculated recommendations");
-                decision.reload();
-              }}
             >
               Update
             </button>
-          </div>
+          </form>
         </div>
       </div>
 
@@ -387,19 +408,22 @@ export function Planner() {
               rows={Array.isArray(decision.data?.supplier_scorecards) && decision.data.supplier_scorecards.length > 0 ? (
                 decision.data.supplier_scorecards.map((s: any) => ({
                   supplier: s.name || "Supplier",
-                  rating: s.on_time_rate ? (Number(s.on_time_rate) * 5).toFixed(1) : "5.0",
-                  items: `${s.sample_size || 0} verified orders`,
-                  price_index: `${s.lead_days ? Math.round(Number(s.lead_days)) : 3} days avg lead`,
+                  rating: s.on_time_rate != null ? `★ ${(Number(s.on_time_rate) * 5).toFixed(1)}` : "Pending",
+                  items: `${s.sample_size || 0} verified deliveries`,
+                  price_index: s.lead_days != null ? `${Math.round(Number(s.lead_days))} days avg lead` : (s.payment_terms ? `${s.payment_terms} days terms` : "No lead history"),
                 }))
-              ) : (
-                [
-                  { supplier: "Primary Wholesale Distributor", rating: "4.8", items: "Wholesale Staples & FMCG", price_index: "2 days avg lead" },
-                ]
-              )}
+              ) : Array.isArray(suppliers.data) ? (
+                suppliers.data.map((s: any) => ({
+                  supplier: s.name || "Supplier",
+                  rating: "Pending",
+                  items: "0 verified deliveries",
+                  price_index: s.payment_terms ? `${s.payment_terms} days terms` : "Standard",
+                }))
+              ) : []}
               searchable={false}
               columns={[
                 { key: "supplier", label: "Supplier", render: (s) => <strong>{s.supplier}</strong> },
-                { key: "rating", label: "Reliability", render: (s) => <span style={{ color: "#d97706", fontWeight: 600 }}>★ {s.rating}</span> },
+                { key: "rating", label: "Reliability", render: (s) => <span style={{ color: s.rating === "Pending" ? "#64748b" : "#d97706", fontWeight: 600 }}>{s.rating}</span> },
                 { key: "items", label: "Delivery Evidence" },
                 { key: "price_index", label: "Lead Time / Terms", render: (s) => <strong>{s.price_index}</strong> },
               ]}

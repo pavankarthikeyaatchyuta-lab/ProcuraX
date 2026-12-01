@@ -114,8 +114,8 @@ export default function Login(){
             <button
               type="submit"
               disabled={busy}
-              className="upload-invoice-btn"
-              style={{minHeight: '42px', justifyContent: 'center', fontSize: '14px', fontWeight: 600, marginTop: '4px'}}
+              className="button primary"
+              style={{minHeight: '44px', width: '100%', justifyContent: 'center', fontSize: '14px', fontWeight: 600, marginTop: '4px'}}
             >
               {busy ? 'Signing in...' : 'Sign in'}
             </button>

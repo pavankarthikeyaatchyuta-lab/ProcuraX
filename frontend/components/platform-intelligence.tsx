@@ -39,16 +39,14 @@ export function ProfitLeakDetector() {
     return unsub;
   }, [client, resource]);
 
-  const defaultPriceAlerts = [
-    { product: "Sunflower Oil (1 L)", prev_price: 118, curr_price: 126, change_pct: 6.8, impact: "High" },
-    { product: "Toor Dal (1 kg)", prev_price: 142, curr_price: 147, change_pct: 3.5, impact: "Medium" },
-    { product: "Sugar (1 kg)", prev_price: 40, curr_price: 42, change_pct: 5.0, impact: "Medium" },
-  ];
-
-  const defaultMarginRisks = [
-    { product: "Fortune Oil (1 L)", prev_price: 145, curr_price: 152, change_pct: 4.8, impact: "High" },
-    { product: "Aashirvaad Atta (5 kg)", prev_price: 210, curr_price: 220, change_pct: 4.7, impact: "Medium" },
-  ];
+  const allLeaks = Array.isArray(resource.data?.leaks) ? resource.data.leaks : [];
+  const priceAlerts = allLeaks.filter((l: any) =>
+    ["unpassed_cost_increase", "supplier_variance"].includes(l.category),
+  );
+  const marginRisks = allLeaks.filter((l: any) =>
+    ["below_cost", "margin_compression"].includes(l.category),
+  );
+  const totalMonthlyLeakage = Number(resource.data?.total_monthly_leakage_rupees || 0);
 
   return (
     <div className="profit-leaks-page">
@@ -56,7 +54,7 @@ export function ProfitLeakDetector() {
         <div>
           <h1 className="overview-title">Profit Leak Detector</h1>
           <p className="overview-subtitle">
-            Identify price increases and margin reduction risks.
+            Real-time margin & purchase cost anomaly detection{totalMonthlyLeakage > 0 ? ` — Est. ${money(totalMonthlyLeakage)}/month at risk` : ""}.
           </p>
         </div>
         <div className="overview-header-actions">
@@ -74,115 +72,139 @@ export function ProfitLeakDetector() {
             className={"pill-nav-item " + (tab === "price_alerts" ? "active" : "")}
             onClick={() => setTab("price_alerts")}
           >
-            Price Alerts (3)
+            Price Alerts ({priceAlerts.length})
           </button>
           <button
             type="button"
             className={"pill-nav-item " + (tab === "margin_risks" ? "active" : "")}
             onClick={() => setTab("margin_risks")}
           >
-            Margin Risks (2)
+            Margin Risks ({marginRisks.length})
           </button>
         </div>
 
         {tab === "price_alerts" && (
-          <DataTable
-            rows={defaultPriceAlerts}
-            searchable={false}
-            columns={[
-              {
-                key: "product",
-                label: "Product",
-                render: (r) => <strong>{r.product}</strong>,
-              },
-              {
-                key: "prev_price",
-                label: "Previous Price",
-                numeric: true,
-                render: (r) => money(r.prev_price),
-              },
-              {
-                key: "curr_price",
-                label: "Current Price",
-                numeric: true,
-                render: (r) => <strong>{money(r.curr_price)}</strong>,
-              },
-              {
-                key: "change_pct",
-                label: "Change",
-                numeric: true,
-                render: (r) => (
-                  <span style={{ color: "#ef4444", fontWeight: 700 }}>
-                    +{r.change_pct}%
-                  </span>
-                ),
-              },
-              {
-                key: "impact",
-                label: "Impact",
-                render: (r) =>
-                  r.impact === "High" ? (
-                    <span style={{ color: "#ef4444", fontWeight: 700, fontSize: "12px", background: "#fef2f2", padding: "3px 8px", borderRadius: "9999px" }}>
-                      ● High
-                    </span>
-                  ) : (
-                    <span style={{ color: "#d97706", fontWeight: 700, fontSize: "12px", background: "#fffbeb", padding: "3px 8px", borderRadius: "9999px" }}>
-                      ● Medium
+          priceAlerts.length > 0 ? (
+            <DataTable
+              rows={priceAlerts}
+              searchable={false}
+              columns={[
+                {
+                  key: "name",
+                  label: "Product",
+                  render: (r) => (
+                    <div>
+                      <strong>{r.name}</strong>
+                      <div style={{ fontSize: "12px", color: "#64748b" }}>{r.explanation}</div>
+                    </div>
+                  ),
+                },
+                {
+                  key: "prev_cost",
+                  label: "Benchmark / Prev",
+                  numeric: true,
+                  render: (r) => money(r.prev_cost ?? r.cheapest_cost ?? 0),
+                },
+                {
+                  key: "unit_cost",
+                  label: "Latest Cost",
+                  numeric: true,
+                  render: (r) => <strong>{money(r.unit_cost ?? 0)}</strong>,
+                },
+                {
+                  key: "estimated_monthly_loss",
+                  label: "Est. Monthly Leak",
+                  numeric: true,
+                  render: (r) => (
+                    <span style={{ color: "#ef4444", fontWeight: 700 }}>
+                      {money(r.estimated_monthly_loss ?? 0)}
                     </span>
                   ),
-              },
-            ]}
-          />
+                },
+                {
+                  key: "severity",
+                  label: "Impact",
+                  render: (r) =>
+                    r.severity === "high" || r.severity === "critical" ? (
+                      <span style={{ color: "#ef4444", fontWeight: 700, fontSize: "12px", background: "#fef2f2", padding: "3px 8px", borderRadius: "9999px" }}>
+                        ● {r.severity}
+                      </span>
+                    ) : (
+                      <span style={{ color: "#d97706", fontWeight: 700, fontSize: "12px", background: "#fffbeb", padding: "3px 8px", borderRadius: "9999px" }}>
+                        ● {r.severity || "medium"}
+                      </span>
+                    ),
+                },
+              ]}
+            />
+          ) : (
+            <div style={{ padding: "40px 20px", textAlign: "center", color: "#64748b" }}>
+              <ShieldAlert size={32} style={{ margin: "0 auto 10px", color: "#10b981" }} />
+              <h4 style={{ margin: "0 0 4px", color: "#0f172a" }}>No Supplier Price Hikes Detected</h4>
+              <p style={{ fontSize: "13px", margin: 0 }}>
+                {resource.data?.history_status === "no_purchases"
+                  ? "Verify supplier invoices to track purchase cost spikes and multi-supplier price discrepancies."
+                  : "All recent supplier purchase rates remain within historical cost benchmarks."}
+              </p>
+            </div>
+          )
         )}
 
         {tab === "margin_risks" && (
-          <DataTable
-            rows={defaultMarginRisks}
-            searchable={false}
-            columns={[
-              {
-                key: "product",
-                label: "Product",
-                render: (r) => <strong>{r.product}</strong>,
-              },
-              {
-                key: "prev_price",
-                label: "Cost Before",
-                numeric: true,
-                render: (r) => money(r.prev_price),
-              },
-              {
-                key: "curr_price",
-                label: "Cost Now",
-                numeric: true,
-                render: (r) => <strong>{money(r.curr_price)}</strong>,
-              },
-              {
-                key: "change_pct",
-                label: "Cost Surge",
-                numeric: true,
-                render: (r) => (
-                  <span style={{ color: "#ef4444", fontWeight: 700 }}>
-                    +{r.change_pct}%
-                  </span>
-                ),
-              },
-              {
-                key: "impact",
-                label: "Margin Risk",
-                render: (r) =>
-                  r.impact === "High" ? (
-                    <span style={{ color: "#ef4444", fontWeight: 700, fontSize: "12px", background: "#fef2f2", padding: "3px 8px", borderRadius: "9999px" }}>
-                      ● High
-                    </span>
-                  ) : (
-                    <span style={{ color: "#d97706", fontWeight: 700, fontSize: "12px", background: "#fffbeb", padding: "3px 8px", borderRadius: "9999px" }}>
-                      ● Medium
+          marginRisks.length > 0 ? (
+            <DataTable
+              rows={marginRisks}
+              searchable={false}
+              columns={[
+                {
+                  key: "name",
+                  label: "Product",
+                  render: (r) => (
+                    <div>
+                      <strong>{r.name}</strong>
+                      <div style={{ fontSize: "12px", color: "#64748b" }}>{r.remedy || r.explanation}</div>
+                    </div>
+                  ),
+                },
+                {
+                  key: "unit_cost",
+                  label: "Purchase Cost",
+                  numeric: true,
+                  render: (r) => money(r.unit_cost ?? 0),
+                },
+                {
+                  key: "sell_price",
+                  label: "Selling Price",
+                  numeric: true,
+                  render: (r) => <strong>{money(r.sell_price ?? 0)}</strong>,
+                },
+                {
+                  key: "margin_pct",
+                  label: "Gross Margin",
+                  numeric: true,
+                  render: (r) => (
+                    <span style={{ color: Number(r.margin_pct) <= 0 ? "#ef4444" : "#d97706", fontWeight: 700 }}>
+                      {r.margin_pct}%
                     </span>
                   ),
-              },
-            ]}
-          />
+                },
+                {
+                  key: "estimated_monthly_loss",
+                  label: "Monthly Impact",
+                  numeric: true,
+                  render: (r) => <strong>{money(r.estimated_monthly_loss ?? 0)}</strong>,
+                },
+              ]}
+            />
+          ) : (
+            <div style={{ padding: "40px 20px", textAlign: "center", color: "#64748b" }}>
+              <TrendingUp size={32} style={{ margin: "0 auto 10px", color: "#10b981" }} />
+              <h4 style={{ margin: "0 0 4px", color: "#0f172a" }}>No Negative Margin Risks Detected</h4>
+              <p style={{ fontSize: "13px", margin: 0 }}>
+                No items are currently selling below verified purchase cost or showing margin compression.
+              </p>
+            </div>
+          )
         )}
       </div>
     </div>
@@ -220,7 +242,11 @@ export function LocalDemandIntelligence() {
 
   const liveRequests = Array.isArray(resource.data?.requests) ? resource.data.requests : [];
   const liveOpportunities = Array.isArray(resource.data?.opportunities) ? resource.data.opportunities : [];
-  const liveSignals = Array.isArray(resource.data?.market_signals) ? resource.data.market_signals : [];
+  const liveSignals = Array.isArray(resource.data?.seasonal_signals)
+    ? resource.data.seasonal_signals
+    : Array.isArray(resource.data?.market_signals)
+      ? resource.data.market_signals
+      : [];
 
   return (
     <div className="local-demand-page">
@@ -257,7 +283,7 @@ export function LocalDemandIntelligence() {
             className={"pill-nav-item " + (tab === "indicators" ? "active" : "")}
             onClick={() => setTab("indicators")}
           >
-            Market Indicators ({liveSignals.length > 0 ? liveSignals.length : 3})
+            Market Indicators ({liveSignals.length})
           </button>
           <button
             type="button"
@@ -325,25 +351,31 @@ export function LocalDemandIntelligence() {
 
         {tab === "indicators" && (
           <div style={{ padding: "8px 0" }}>
-            <DataTable
-              rows={liveSignals.length > 0 ? liveSignals.map((s: any) => ({
-                indicator: s.title || s.indicator,
-                category: s.category || "Retail",
-                impact: s.impact_summary || s.impact || "+25% projected",
-                source: s.source || "Regional Market Cycle",
-              })) : [
-                { indicator: "Diwali & Festival Season", category: "Sweets & Dry Fruits", impact: "+45% projected sales", source: "Verified Trade Calendar" },
-                { indicator: "Monsoon Season Essentials", category: "Tea, Coffee, Hot Beverages", impact: "+25% seasonal surge", source: "Regional Sales Trends" },
-                { indicator: "Local School Reopening", category: "Stationery & Snacks", impact: "+35% velocity surge", source: "Local Academic Cycle" },
-              ]}
-              searchable={false}
-              columns={[
-                { key: "indicator", label: "Market Indicator", render: (i) => <strong>{i.indicator}</strong> },
-                { key: "category", label: "Affected Category" },
-                { key: "impact", label: "Demand Surge", render: (i) => <span style={{ color: "#10b981", fontWeight: 700 }}>{i.impact}</span> },
-                { key: "source", label: "Evidence Source" },
-              ]}
-            />
+            {liveSignals.length > 0 ? (
+              <DataTable
+                rows={liveSignals.map((s: any) => ({
+                  indicator: s.title || s.indicator,
+                  category: s.category || "Retail",
+                  impact: s.impact_multiplier ? `${s.impact_multiplier}x demand` : (s.impact_summary || s.impact || "Active"),
+                  source: s.source || "Recorded Market Signal",
+                }))}
+                searchable={false}
+                columns={[
+                  { key: "indicator", label: "Market Indicator", render: (i) => <strong>{i.indicator}</strong> },
+                  { key: "category", label: "Affected Category" },
+                  { key: "impact", label: "Demand Surge", render: (i) => <span style={{ color: "#10b981", fontWeight: 700 }}>{i.impact}</span> },
+                  { key: "source", label: "Evidence Source" },
+                ]}
+              />
+            ) : (
+              <div style={{ padding: "40px 20px", textAlign: "center", color: "#64748b" }}>
+                <Sparkles size={32} style={{ margin: "0 auto 10px", color: "#94a3b8" }} />
+                <h4 style={{ margin: "0 0 4px", color: "#0f172a" }}>No Local Market Signals Recorded</h4>
+                <p style={{ fontSize: "13px", margin: 0 }}>
+                  {resource.data?.local_network?.cross_shop_network_note || "Seasonal or neighborhood market signals added to your workspace will appear here."}
+                </p>
+              </div>
+            )}
           </div>
         )}
 

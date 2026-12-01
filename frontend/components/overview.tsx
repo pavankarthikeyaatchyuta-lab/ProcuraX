@@ -180,12 +180,13 @@ export function Overview() {
   const riskProducts = (r.stock || []).filter((s: Row) => s.risk !== "healthy");
   const lowStockCount = riskProducts.length;
 
-  const leakAlertsCount = leaks.data?.anomalies?.length ?? 0;
-  const leakEstImpact = leaks.data?.summary?.estimated_total_leakage
-    ? money(leaks.data.summary.estimated_total_leakage)
+  const leakAlertsCount = leaks.data?.leaks?.length ?? leaks.data?.anomalies?.length ?? 0;
+  const leakEstImpactAmount = leaks.data?.total_monthly_leakage_rupees ?? leaks.data?.summary?.estimated_total_leakage ?? 0;
+  const leakEstImpact = Number(leakEstImpactAmount) > 0
+    ? money(leakEstImpactAmount)
     : money(0);
 
-  const demandRequestsCount = demand.data?.requests?.length ?? 0;
+  const demandRequestsCount = demand.data?.unmet_requests_count ?? demand.data?.requests?.length ?? 0;
 
   // Dynamic monthly purchase trends from verified invoice transactions
   const spendTrend = Array.isArray(r.spend_trend) ? r.spend_trend : [];

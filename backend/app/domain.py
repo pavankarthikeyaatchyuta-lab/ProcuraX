@@ -312,7 +312,7 @@ def line_for(q, qty, product, f, stock, settings):
             (
                 min(
                     qty,
-                    dec(f["daily_demand"])
+                    dec(f.get("daily_demand") or 1)
                     * (q.lead_days + settings.get("review_days", 7)),
                 )
                 * max(ZERO, product.sell_price - economic)
@@ -447,6 +447,7 @@ def recommend(db, business, budget):
             excluded.append(
                 {"name": p.name, "reason": "Existing stock and orders cover demand"}
             )
+
     selected = []
     blocked = set()
     attempted = set()
@@ -1090,6 +1091,21 @@ def local_demand_analysis(db, business):
 
     return {
         "unmet_requests_count": len(unmet_rows),
+        "requests": [
+            {
+                "id": u.id,
+                "product_name": u.product_name,
+                "brand": u.brand,
+                "category": u.category,
+                "request_count": u.request_count,
+                "requested_qty": str(u.requested_qty),
+                "estimated_sell_price": str(u.estimated_sell_price) if u.estimated_sell_price is not None else None,
+                "status": u.status,
+                "request_date": str(u.request_date),
+                "customer_notes": u.customer_notes,
+            }
+            for u in unmet_rows
+        ],
         "opportunities": opportunities,
         "assortment_gaps": assortment_gaps,
         "seasonal_signals": signals_list,
@@ -1237,14 +1253,14 @@ def ai_assistant_query(db, business, query, language="en"):
                 })
 
         evidence = reorder_items[:5]
-        first_item = reorder_items[0]["Product"] if reorder_items else "Stocked items"
+        names_list = ", ".join([f"{item['Product']} ({item['Current Stock']})" for item in reorder_items[:3]])
 
         if language == "te":
-            text = f"ఈ రోజు {len(reorder_items)} ఉత్పత్తులను రీ-ఆర్డర్ చేయాలి. ముఖ్యంగా {first_item} స్టాక్ అయిపోయింది లేదా అత్యవసరంగా ఉంది. అమ్మకాల వేగం మరియు సప్లయర్ డెలివరీ సమయాన్ని బట్టి ఆర్డర్ ప్లాన్ సిఫార్సు చేయబడింది."
+            text = f"మీ స్టోర్‌లో ప్రస్తుతం {len(reorder_items)} ఉత్పత్తులు తక్కువ స్టాక్‌లో ఉన్నాయి: {names_list}. కస్టమర్ అమ్మకాలు ఆగకుండా వీటిని వెంటనే రీ-ఆర్డర్ చేయండి."
         elif language == "hi":
-            text = f"आज {len(reorder_items)} उत्पादों को पुनः आर्डर (Reorder) करने की आवश्यकता है। विशेष रूप से {first_item} का स्टॉक खत्म हो चुका है या बहुत कम है। बिक्री दर और सप्लायर लीड समय के अनुसार यह सिफारिश की गई है।"
+            text = f"आपकी दुकान में {len(reorder_items)} उत्पाद कम स्टॉक पर हैं: {names_list}। ग्राहकों की मांग पूरी करने के लिए इन्हें तुरंत आर्डर करने की आवश्यकता है।"
         else:
-            text = f"You have {len(reorder_items)} products currently recommended for replenishment today based on the formula Q = max(0, d(L+R) + S - I - P). Top priority is {first_item} to prevent customer stockouts."
+            text = f"You have {len(reorder_items)} products currently at low stock: {names_list}. Recommended for replenishment to prevent customer stockouts."
 
     # Intent 4: Top Sales This Week
     elif is_top_sales:
@@ -1461,8 +1477,11 @@ def unified_decision_summary(db, business, budget=D("25000")):
                 "supplier_name": rl.get("supplier_name", "Primary Supplier"),
             })
     else:
-        # Build live recommendations from low stock and out-of-stock items
-        low_stock_products = [p for p in products if dec(stocks.get(p.id, {}).get("available", "0")) <= D("10")]
+        # Build live recommendations from low stock and out-of-stock items prioritized by stockout urgency
+        low_stock_products = sorted(
+            [p for p in products if dec(stocks.get(p.id, {}).get("available", "0")) <= D("10")],
+            key=lambda p: (dec(stocks.get(p.id, {}).get("available", "0")), p.name.lower()),
+        )
         running_budget = dec(budget)
         for idx, p in enumerate(low_stock_products):
             avail = dec(stocks.get(p.id, {}).get("available", "0"))
@@ -1470,10 +1489,16 @@ def unified_decision_summary(db, business, budget=D("25000")):
             p_quotes = [q for q in quotes if q.product_id == p.id]
             if p_quotes:
                 unit_cost = p_quotes[0].unit_cost
+            if unit_cost <= ZERO:
+                continue
             pack = dec(p.pack) if p.pack and dec(p.pack) > 0 else D("1")
             needed = max(D("20"), pack * D("2"))
+            if running_budget < needed * unit_cost:
+                # Scale to largest affordable pack within remaining budget
+                affordable_packs = int(running_budget // (pack * unit_cost))
+                needed = D(affordable_packs) * pack
             cost = needed * unit_cost
-            if running_budget >= cost or not recs:
+            if needed > ZERO and running_budget >= cost:
                 supp_name = suppliers.get(p_quotes[0].supplier_id, Supplier(name="Wholesale Supplier")).name if p_quotes else "Wholesale Supplier"
                 recs.append({
                     "id": str(idx + 1),

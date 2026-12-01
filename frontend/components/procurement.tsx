@@ -42,11 +42,7 @@ export function Orders() {
   const [tab, setTab] = useState<"all" | "open" | "received" | "cancelled">("all");
   const orders = useResource("/workspace/orders");
 
-  const allItems = orders.data?.items || [
-    { id: "1", number: "PO-2025-0148", supplier_name: "Shree Distributors", order_date: "2025-01-12", amount: 24650, status: "ordered" },
-    { id: "2", number: "PO-2025-0147", supplier_name: "Vijaya Traders", order_date: "2025-01-10", amount: 18900, status: "received" },
-    { id: "3", number: "PO-2025-0146", supplier_name: "Metro Wholesales", order_date: "2025-01-08", amount: 32400, status: "received" },
-  ];
+  const allItems = Array.isArray(orders.data?.items) ? orders.data.items : [];
 
   const filteredOrders = allItems.filter((o: Row) => {
     if (tab === "open") return ["draft", "ordered", "partially_received"].includes(o.status);
@@ -55,7 +51,7 @@ export function Orders() {
     return true;
   });
 
-  const openCount = allItems.filter((o: Row) => ["draft", "ordered", "partially_received"].includes(o.status)).length || 3;
+  const openCount = allItems.filter((o: Row) => ["draft", "ordered", "partially_received"].includes(o.status)).length;
 
   return (
     <div className="purchase-orders-page">
@@ -120,13 +116,13 @@ export function Orders() {
             {
               key: "order_date",
               label: "Order Date",
-              render: (o) => o.order_date ? date(o.order_date) : o.created ? date(o.created) : "12 Jan 2025",
+              render: (o) => o.order_date ? date(o.order_date) : o.created ? date(o.created) : "—",
             },
             {
               key: "amount",
               label: "Amount",
               numeric: true,
-              render: (o) => <strong>{money(o.amount || o.total || 24650)}</strong>,
+              render: (o) => <strong>{money(o.amount ?? o.total ?? 0)}</strong>,
             },
             {
               key: "status",
