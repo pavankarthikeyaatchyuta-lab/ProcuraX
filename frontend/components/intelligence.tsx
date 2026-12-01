@@ -345,9 +345,12 @@ export function Planner() {
         </div>
 
         {tab === "recommendations" && (
-          <DataTable
-            rows={recommendations}
-            searchable={false}
+          decision.loading && !decision.data ? (
+            <Loading />
+          ) : (
+            <DataTable
+              rows={recommendations}
+              searchable={false}
             columns={[
               {
                 key: "select",
@@ -399,6 +402,7 @@ export function Planner() {
               },
             ]}
           />
+          )
         )}
 
         {tab === "comparison" && (

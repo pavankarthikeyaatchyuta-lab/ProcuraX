@@ -344,13 +344,29 @@ export function ProductDetail() {
   );
 }
 export function Suppliers() {
-  const suppliers = useResource("/workspace/catalog/suppliers");
+  const suppliers = useResource("/suppliers");
+  const quotes = useResource("/quotes");
 
   const supplierList = Array.isArray(suppliers.data?.items)
     ? suppliers.data.items
     : Array.isArray(suppliers.data)
       ? suppliers.data
       : [];
+  const quoteList = Array.isArray(quotes.data) ? quotes.data : [];
+
+  const enrichedSuppliers = supplierList.map((s: any) => {
+    const quotedProductIds = new Set(
+      quoteList.filter((q: any) => q.supplier_id === s.id).map((q: any) => q.product_id),
+    );
+    return {
+      ...s,
+      quoted_products: quotedProductIds.size,
+      reliability_label:
+        s.on_time_rate != null
+          ? `★ ${(Number(s.on_time_rate) * 5).toFixed(1)}`
+          : "Pending",
+    };
+  });
 
   return (
     <div className="suppliers-page">
@@ -369,7 +385,7 @@ export function Suppliers() {
 
       <div className="card-panel">
         <DataTable
-          rows={supplierList}
+          rows={enrichedSuppliers}
           columns={[
             {
               key: "name",
@@ -377,28 +393,43 @@ export function Suppliers() {
               render: (s) => (
                 <Link className="record-link" href={"/intelligence/suppliers/" + s.id}>
                   <strong>{s.name}</strong>
-                  <small style={{ display: "block", color: "#64748b" }}>{s.gstin || "Verified Supplier"}</small>
+                  <small style={{ display: "block", color: "#64748b" }}>{s.gstin || "No GSTIN on file"}</small>
                 </Link>
               ),
             },
             {
-              key: "products_count",
-              label: "Products",
+              key: "quoted_products",
+              label: "Quoted SKUs",
               numeric: true,
-              render: (s) => s.products_count || (s.lines ? s.lines.length : 240),
+              render: (s) => s.quoted_products,
             },
             {
-              key: "price_index",
-              label: "Avg. Price Index",
+              key: "minimum_order",
+              label: "Min. Order",
               numeric: true,
-              render: (s) => <strong>{(s.price_index || 1.00).toFixed(2)}</strong>,
+              render: (s) => <strong>{money(s.minimum_order || 0)}</strong>,
             },
             {
-              key: "reliability",
+              key: "sample_size",
+              label: "Deliveries",
+              numeric: true,
+              render: (s) => `${s.sample_size || 0} recorded`,
+            },
+            {
+              key: "reliability_label",
               label: "Reliability",
               render: (s) => (
-                <span style={{ color: "#d97706", fontWeight: 600, fontSize: "13px", display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                  ★ {s.reliability || 4.6}
+                <span
+                  style={{
+                    color: s.reliability_label === "Pending" ? "#64748b" : "#d97706",
+                    fontWeight: 600,
+                    fontSize: "13px",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                  }}
+                >
+                  {s.reliability_label}
                 </span>
               ),
             },
