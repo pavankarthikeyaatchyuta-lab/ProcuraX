@@ -1404,11 +1404,14 @@ def safe_csv(value):
 
 @app.put(B + "/settings")
 def settings(business_id, payload: Settings, user=Depends(owner), db=Depends(get_db)):
-    values = payload.model_dump(exclude={"version"})
+    values = payload.model_dump(exclude={"version", "store_name"})
+    update_vals = {"settings": values, "version": Business.version + 1}
+    if payload.store_name and payload.store_name.strip():
+        update_vals["name"] = payload.store_name.strip()
     changed = db.execute(
         update(Business)
         .where(Business.id == business_id, Business.version == payload.version)
-        .values(settings=values, version=Business.version + 1)
+        .values(**update_vals)
     ).rowcount
     if not changed:
         raise HTTPException(409, "Settings changed; reload")

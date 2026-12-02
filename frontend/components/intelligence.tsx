@@ -474,8 +474,28 @@ export function Planner() {
           style={{ padding: "8px 20px" }}
           disabled={selectedCount === 0}
           onClick={async () => {
-            if (selectedCount === 0) return;
-            w.setNotice(`Purchase list with ${selectedCount} items created (Est. ${money(estTotal)}).`);
+            const chosen = recommendations.filter((r: any) => selectedItems[r.id]);
+            if (chosen.length === 0) return;
+            const csv = [
+              ["Product", "Current Stock", "Suggested Qty", "Est. Cost (INR)", "Reason"].join(","),
+              ...chosen.map((c: any) =>
+                [
+                  `"${String(c.product).replace(/"/g, '""')}"`,
+                  c.current_stock,
+                  c.suggested_qty,
+                  Number(c.est_cost).toFixed(2),
+                  `"${String(c.reason).replace(/"/g, '""')}"`,
+                ].join(","),
+              ),
+            ].join("\n");
+            const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `procurax-purchase-list-${today()}.csv`;
+            a.click();
+            URL.revokeObjectURL(url);
+            w.setNotice(`Exported purchase list with ${chosen.length} items (Est. ${money(estTotal)}).`);
           }}
         >
           Create Purchase List

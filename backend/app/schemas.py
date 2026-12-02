@@ -29,6 +29,10 @@ class Settings(Input):
     retention_days: int = Field(365, ge=1, le=3650)
     ocr_consent: bool = False
     minimum_reliability: float | None = Field(None, ge=0, le=1)
+    store_name: str | None = Field(None, max_length=200)
+    business_type: str = "General Retail"
+    gstin: str = ""
+    location: str = ""
 
 
 class ProductInput(Input):

@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   Plus,
   Building2,
@@ -445,20 +445,37 @@ function Storefront3DGraphic() {
 export function Settings() {
   const w = useWorkspace(),
     overview = useResource("/overview"),
-    zoho = useResource(w.role === "owner" ? "/zoho" : null),
     [menuTab, setMenuTab] = useState<"profile" | "budget" | "invoice" | "system">("profile"),
-    [storeName, setStoreName] = useState("Main Store"),
+    [storeName, setStoreName] = useState(""),
     [businessType, setBusinessType] = useState("General Retail"),
-    [gstin, setGstin] = useState("29ABCDE1234F1Z5"),
-    [location, setLocation] = useState("Bengaluru, Karnataka"),
+    [gstin, setGstin] = useState(""),
+    [location, setLocation] = useState(""),
+    [leadDays, setLeadDays] = useState("3"),
+    [safetyDays, setSafetyDays] = useState("2"),
+    [reviewDays, setReviewDays] = useState("7"),
+    [maxCover, setMaxCover] = useState("30"),
+    [ocrConsent, setOcrConsent] = useState(true),
+    [recoverableGst, setRecoverableGst] = useState(true),
     [saving, setSaving] = useState(false),
-    [secret, setSecret] = useState(""),
-    [code, setCode] = useState(""),
-    [orgs, setOrgs] = useState<Row[]>([]),
-    action = useAction(zoho.reload);
+    [saveError, setSaveError] = useState("");
 
   const b = overview.data?.business,
     s = b?.settings || {};
+
+  useEffect(() => {
+    if (b) {
+      setStoreName(b.name || "");
+      setBusinessType(b.settings?.business_type || "General Retail");
+      setGstin(b.settings?.gstin || "");
+      setLocation(b.settings?.location || "");
+      setLeadDays(String(b.settings?.lead_days ?? 3));
+      setSafetyDays(String(b.settings?.safety_days ?? 2));
+      setReviewDays(String(b.settings?.review_days ?? 7));
+      setMaxCover(String(b.settings?.max_cover ?? 30));
+      setOcrConsent(b.settings?.ocr_consent !== false);
+      setRecoverableGst(b.settings?.recoverable_gst !== false);
+    }
+  }, [b]);
 
   return (
     <div className="settings-page">
@@ -473,13 +490,33 @@ export function Settings() {
           <button
             type="button"
             className="upload-invoice-btn"
-            disabled={saving}
+            disabled={saving || !b}
             onClick={async () => {
+              if (!b) return;
               setSaving(true);
+              setSaveError("");
               try {
+                await w.api("/settings", "PUT", {
+                  version: b.version || 1,
+                  store_name: storeName,
+                  business_type: businessType,
+                  gstin,
+                  location,
+                  lead_days: Number(leadDays) || 3,
+                  safety_days: Number(safetyDays) || 2,
+                  review_days: Number(reviewDays) || 7,
+                  max_cover: Number(maxCover) || 30,
+                  ocr_consent: ocrConsent,
+                  recoverable_gst: recoverableGst,
+                  retention_days: Number(s.retention_days ?? 365),
+                  minimum_reliability: s.minimum_reliability ?? null,
+                });
+                await overview.reload();
+                await w.profile();
                 w.setNotice("Store profile & preferences saved successfully.");
-                setTimeout(() => setSaving(false), 800);
-              } catch {
+              } catch (err: any) {
+                setSaveError(err.message || "Failed to save settings");
+              } finally {
                 setSaving(false);
               }
             }}
@@ -489,7 +526,7 @@ export function Settings() {
         </div>
       </div>
 
-      <ErrorBox error={action.error} />
+      <ErrorBox error={saveError || overview.error} />
 
       <div style={{ display: "grid", gridTemplateColumns: "240px 1fr", gap: "20px", alignItems: "start" }}>
         {/* Left Vertical Menu matching Page 11 */}
@@ -593,19 +630,19 @@ export function Settings() {
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}>
                 <label>
                   Default Lead Days
-                  <input type="number" defaultValue={s.lead_days || 3} />
+                  <input type="number" min="0" value={leadDays} onChange={(e) => setLeadDays(e.target.value)} />
                 </label>
                 <label>
                   Safety-Stock Demand Days
-                  <input type="number" defaultValue={s.safety_days || 7} />
+                  <input type="number" min="0" value={safetyDays} onChange={(e) => setSafetyDays(e.target.value)} />
                 </label>
                 <label>
                   Review Cover Days
-                  <input type="number" defaultValue={s.review_days || 14} />
+                  <input type="number" min="1" value={reviewDays} onChange={(e) => setReviewDays(e.target.value)} />
                 </label>
                 <label>
                   Maximum Cover Days
-                  <input type="number" defaultValue={s.max_cover || 45} />
+                  <input type="number" min="1" value={maxCover} onChange={(e) => setMaxCover(e.target.value)} />
                 </label>
               </div>
             </div>
@@ -617,15 +654,15 @@ export function Settings() {
               <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#64748b" }}>Control document parsing and tax recovery.</p>
               <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
                 <label style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <input type="checkbox" defaultChecked={true} />
+                  <input type="checkbox" checked={true} readOnly />
                   <span>Automatic GST e-invoice JSON and IRN QR verification</span>
                 </label>
                 <label style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <input type="checkbox" defaultChecked={s.ocr_consent === true} />
+                  <input type="checkbox" checked={ocrConsent} onChange={(e) => setOcrConsent(e.target.checked)} />
                   <span>Enable Document AI OCR processing for physical scanned supplier bills</span>
                 </label>
                 <label style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <input type="checkbox" defaultChecked={s.recoverable_gst !== false} />
+                  <input type="checkbox" checked={recoverableGst} onChange={(e) => setRecoverableGst(e.target.checked)} />
                   <span>GST input tax credit is recoverable (exclude from economic purchase cost)</span>
                 </label>
               </div>
@@ -634,19 +671,21 @@ export function Settings() {
 
           {menuTab === "system" && (
             <div>
-              <h3 style={{ margin: "0 0 4px", fontSize: "16px", color: "#0f172a" }}>System Preferences & Account Security</h3>
-              <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#64748b" }}>MFA, data isolation, and backup exports.</p>
+              <h3 style={{ margin: "0 0 4px", fontSize: "16px", color: "#0f172a" }}>System Preferences & Data Backup</h3>
+              <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#64748b" }}>Session security, data isolation, and portable workspace backups.</p>
               <div style={{ padding: "14px", background: "#f8fafc", borderRadius: "8px", border: "1px solid #e2e8f0", marginBottom: "16px" }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                   <div>
-                    <strong>Two-Factor Authentication (MFA)</strong>
-                    <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>Status: {w.me?.mfa_enabled ? "Enabled" : "Setup Required"}</div>
+                    <strong>Workspace Access Security</strong>
+                    <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
+                      Isolated store data protected with Argon2id, HTTP-Only session cookies, and CSRF validation.
+                    </div>
                   </div>
-                  <Status value={w.me?.mfa_enabled ? "authenticator_enabled" : "setup_required"} />
+                  <Status value="active" />
                 </div>
               </div>
 
-              <div style={{ display: "flex", gap: "12px" }}>
+              <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
                 <a
                   className="button secondary"
                   href={"/api/v1" + w.base + "/export?branch_id=" + w.branch}
@@ -655,6 +694,10 @@ export function Settings() {
                   <Download size={15} />
                   Export Business Backup
                 </a>
+                <Link href="/administration/branches" className="button secondary">
+                  <Building2 size={15} />
+                  Manage Branches & Team
+                </Link>
               </div>
             </div>
           )}

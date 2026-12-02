@@ -696,6 +696,7 @@ export function AIBusinessAssistant() {
           />
           <button
             type="submit"
+            aria-label="Send question"
             disabled={loading || !inputQuery.trim()}
             style={{
               width: "36px",
