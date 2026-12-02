@@ -1,319 +1,153 @@
-# ProcuraX — AI Procurement & Retail Intelligence Platform
+# ProcuraX
 
-[![Build Status](https://img.shields.io/badge/build-passing-brightgreen.svg)]()
-[![Tests](https://img.shields.io/badge/pytest-40%2F40%20passed-success.svg)]()
-[![Frontend](https://img.shields.io/badge/frontend-Next.js%2016%20%7C%20React%2019-blue.svg)]()
-[![Backend](https://img.shields.io/badge/backend-FastAPI%20%7C%20Python%203.13-teal.svg)]()
-[![License](https://img.shields.io/badge/license-MIT-purple.svg)](LICENSE)
+ProcuraX is a procurement and inventory management web application built for retail grocery stores and small businesses. It brings supplier invoices, stock movements, demand forecasting, purchase planning, payables, and branch transfers into one workspace backed by a relational ledger.
 
-> **Autonomous procurement intelligence, handwritten & printed bill processing, double-entry stock auditing, and supplier profit leak detection built specifically for retail supermarkets, Kirana stores, and MSMEs.**
+## Project overview
 
----
+Store owners often track supplier deliveries across paper bills, GST e-invoices, spreadsheets, and point-of-sale tools. Because wholesale prices change quietly between deliveries and stock counts drift, margin leaks and stockouts usually go unnoticed until cash is tight.
 
-## 📌 Table of Contents
-1. [⚡ Quick Start (2-Minute Setup)](#-quick-start-2-minute-setup)
-2. [🔑 Demo Login Credentials](#-demo-login-credentials)
-3. [💡 Why ProcuraX? (The Problem We Solve)](#-why-procurax-the-problem-we-solve)
-4. [🔄 End-to-End System Architecture](#-end-to-end-system-architecture)
-5. [🌟 Key Features & Capabilities](#-key-features--capabilities)
-   - [1. Printed & Handwritten Bill Ingestion](#1-printed--handwritten-bill-ingestion)
-   - [2. Side-by-Side Verification & Reconciliation Workspace](#2-side-by-side-verification--reconciliation-workspace)
-   - [3. Formula-Driven Smart Replenishment Engine](#3-formula-driven-smart-replenishment-engine)
-   - [4. Profit Leak & Price Gouge Detection](#4-profit-leak--price-gouge-detection)
-   - [5. Audited Double-Entry Stock Ledger](#5-audited-double-entry-stock-ledger)
-   - [6. Fast POS Counter & Customer Demand Register](#6-fast-pos-counter--customer-demand-register)
-   - [7. Grounded Multi-Lingual AI Assistant](#7-grounded-multi-lingual-ai-assistant)
-   - [8. Realtime Multi-Device WebSocket Sync](#8-realtime-multi-device-websocket-sync)
-6. [🛠️ Technology Stack](#-technology-stack)
-7. [📁 Repository Directory Map](#-repository-directory-map)
-8. [🧪 Automated Testing & Health Verification](#-automated-testing--health-verification)
-9. [❓ Frequently Asked Questions (FAQ)](#-frequently-asked-questions-faq)
-10. [📄 License](#-license)
+ProcuraX handles the core workflow in one workspace:
 
----
+### Invoice intake and verification
+Staff can upload PDF distributor bills, camera photos, or GST e-invoice JSON files (up to 10 MB). When Google Document AI is configured it extracts lines from scans; otherwise local parsing handles JSON and CSV tables and opens a side-by-side review screen. Operators match extracted items to catalog SKUs and verify arithmetic totals before any inventory or payable entry is posted.
 
-## ⚡ Quick Start (2-Minute Setup)
+### Double-entry stock ledger
+Opening balances, purchases, sales, returns, transfers, and physical count adjustments are stored as append-only movements instead of overwriting stock totals in place. Pack-to-unit conversions (for example, buying a 12-pack carton and selling single retail packets) apply automatically from the invoice line's unit factor.
 
-### Prerequisites
-- **Python 3.11+** installed (`python --version`)
-- **Node.js 18+** & **npm** installed (`node -v`)
-- **Git**
+### Demand forecasting and purchase planning
+Daily demand estimates use historical sales (moving average, weekly baseline, exponential smoothing, or Croston-SBA depending on available history and intermittency) or a manual override. From there, the planner computes order quantities against lead time, review cycle, safety days, current stock, case packs, minimum order quantities, and a user-set cash budget.
 
----
+### Profit leak checks and POS quick actions
+The leak detector compares recent purchase unit costs against historical prices and current selling prices to flag cost increases above 5% and negative retail margins. Counter staff can also log quick POS sales that immediately deduct stock and record unmet customer requests so repeated out-of-stock asks show up during purchasing.
 
-### Step 1: Start Backend API (Terminal 1)
+### Multi-branch controls and assistant
+Branches track their own budgets, manager approval limits, RFQs, goods receipts, payables, supplier credits, and inter-branch stock transfers, with live WebSocket updates across open sessions. An assistant view answers store questions in English, Telugu, or Hindi directly from database records and lists the matching rows as evidence.
 
-```powershell
-# In project root:
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r backend/requirements.txt
+## Stack
 
-# Initialize database & seed realistic retail sample store:
-Set-Location backend
-python -m app.cli init
-python -m app.cli seed
+- **Backend:** Python 3.13, FastAPI, SQLAlchemy 2.0, Alembic, SQLite (default `backend/procurement.db`, configurable via `DATABASE_URL` for PostgreSQL), Argon2id password hashing, HTTP-only sessions with CSRF tokens, optional TOTP MFA.
+- **Frontend:** Next.js 16 (App Router), React 19, TypeScript, custom CSS variables (`frontend/app/design.css`), Lucide icons.
+- **Testing & ops:** Pytest with FastAPI TestClient, TypeScript (`tsc --noEmit`), Playwright E2E smoke test, PowerShell backup/restore scripts, Docker Compose configuration.
 
-# Launch FastAPI server with auto-reload:
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-```
-- **Backend URL:** [http://127.0.0.1:8000](http://127.0.0.1:8000)
-- **Interactive Swagger Docs:** [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
-- **Health Check Endpoint:** [http://127.0.0.1:8000/health](http://127.0.0.1:8000/health)
-
----
-
-### Step 2: Start Next.js Frontend (Terminal 2)
-
-```powershell
-# In project root:
-Set-Location frontend
-npm install
-npm run dev -- -p 3001
-```
-- **Application URL:** [http://localhost:3001](http://localhost:3001)
-
----
-
-## 🔑 Demo Login Credentials
-
-Navigate to [http://localhost:3001/login](http://localhost:3001/login):
-
-| Field | Value | Notes |
-| :--- | :--- | :--- |
-| **Email** | `owner@procurax.local` | Pre-configured Store Owner |
-| **Password** | `procurax123` | Demo password |
-| **Pre-loaded Store** | *Balaji Kirana & General Store* | 50+ retail SKUs, sales records, vendor quotes, and inventory |
-
-> *Tip: You can reset to a pristine demo state at any time using the **Reset to Clean Slate** button in the top navigation banner.*
-
----
-
-## 💡 Why ProcuraX? (The Problem We Solve)
-
-Independent supermarket and grocery store owners process dozens of paper invoices weekly from different distributors. In practice:
-- **Handwritten Mandi Slips:** Over 40% of fresh produce, spices, and local staples arrive on handwritten slips (*kaccha* bills) with shorthand item names and no barcodes.
-- **Silent Margin Leaks:** Wholesale distributors quietly raise prices by 4–8% on invoices. Store owners unknowingly continue selling at old retail prices, leading to negative margins.
-- **Cash Flow Bottlenecks:** Store owners over-order slow-moving inventory while running out of fast-moving essentials.
-- **Unmet Customer Requests:** When a shopper asks for an out-of-stock brand, it is quickly forgotten rather than cataloged.
-
-**ProcuraX automates this entire procurement and replenishment loop in a single, unified interface.**
-
----
-
-## 🔄 End-to-End System Architecture
-
-```mermaid
-flowchart TD
-    subgraph Ingestion["1. Document Ingestion"]
-        A1["Camera Capture\n(Mobile / Tablet / Webcam)"] --> Ingest["Upload Pipeline\n(PDF, JPG, PNG, JSON)"]
-        A2["Printed Invoices\n(Wholesalers & Distributors)"] --> Ingest
-        A3["Handwritten Bills\n(Kaccha Mandi Slips)"] --> Ingest
-    end
-
-    subgraph Extraction["2. AI OCR & Line Extraction"]
-        Ingest --> OCR["OCR & Document AI Engine\n(Items, Batches, Rates, Quantities, Taxes)"]
-    end
-
-    subgraph Verification["3. Review & Reconciliation"]
-        OCR --> Workspace["Side-by-Side Review Workspace"]
-        Workspace --> Suggest["Smart SKU Catalog Matching (Confidence %)"]
-        Workspace --> MathCheck["Arithmetic Cross-Check\n(Calculated vs Invoice Total)"]
-    end
-
-    subgraph CoreEngine["4. Stock Ledger & Analytics"]
-        MathCheck --> Ledger["Double-Entry Stock Ledger\n(Audited On-Hand Balance)"]
-        Ledger --> Replenish["Smart Replenishment Engine\n(Sales Velocity + Lead Times + Budget)"]
-        Ledger --> ProfitLeak["Profit Leak Detector\n(Wholesale Hikes vs Retail Margins)"]
-    end
-
-    subgraph Output["5. Operations & Assistant"]
-        Replenish --> PO["Automated Purchase Orders"]
-        ProfitLeak --> Alert["Price Gouge Alerts & Negotiation Points"]
-        CoreEngine --> Chat["Grounded Multilingual AI Assistant\n(English, Telugu, Hindi)"]
-    end
-```
-
----
-
-## 🌟 Key Features & Capabilities
-
-### 1. Printed & Handwritten Bill Ingestion
-- **Camera Scan Mode:** Snap photos of paper receipts directly from your smartphone or tablet browser without needing a native mobile app.
-- **Full File Type Support:** Ingest PDF distributor invoices, JPG/PNG mobile photos, and standard GST e-invoice JSON files (up to 10 MB per document).
-- **Handwritten Slip Recognition:** Specialized line parsing handles cursive and abbreviated *kaccha* slips from local agricultural markets (*mandis*).
-- **Malware & Integrity Scan:** Every uploaded file is scanned for security and processed in isolated temporary workspaces.
-
-### 2. Side-by-Side Verification & Reconciliation Workspace
-- **True Split-Screen Review:** Inspect the original document on the left alongside editable line items on the right.
-- **Interactive SKU Matching Chips:** When an extracted vendor item differs from your catalog name (e.g. *"Tata Salt 1kg"* vs *"Tata Salt Iodized 1000g"*), the engine displays one-click matching chips with confidence percentages.
-- **Live Arithmetic Cross-Check:** Instantly compares:
-  $$\sum (\text{Rate} \times \text{Quantity} + \text{GST}) \quad \text{vs.} \quad \text{Invoice Header Total}$$
-  Flags any discrepancies in red to prevent distributor billing overcharges.
-
-### 3. Formula-Driven Smart Replenishment Engine
-- **Accurate Mathematical Reordering:**
-  $$Q = \max\Big(0, d \cdot (L + R) + S - I - P\Big)$$
-  Where:
-  - $d$ = Daily sales velocity (units/day)
-  - $L$ = Supplier lead time (days)
-  - $R$ = Review interval cycle (days)
-  - $S$ = Safety stock buffer
-  - $I$ = Current stock on hand
-  - $P$ = Open purchase orders in transit
-- **Supplier Pack & MOQ Rounding:** Automatically rounds order suggestions up to full case packs (e.g. 12, 24 units) and respects distributor Minimum Order Quantities.
-- **Budget Allocator:** Allocate your available capital (e.g. ₹50,000) to maximize stock coverage and prevent top-revenue stockouts.
-
-### 4. Profit Leak & Price Gouge Detection
-- **Wholesale Price Spike Alerts:** Automatically compares new purchase rates against historical averages; flags increases >5%.
-- **Negative Margin Alarms:** Alerts immediately when a distributor's price hike causes retail gross profit margin to drop below zero.
-- **Rupee Impact Estimation:** Calculates monthly profit erosion if retail selling prices are not revised.
-- **Distributor Negotiation Points:** Generates factual negotiation statements citing dates, batch numbers, and historical price points.
-
-### 5. Audited Double-Entry Stock Ledger
-- **Append-Only Immutability:** Stock movements are recorded with tamper-proof timestamps, reference types (`PURCHASE`, `SALE`, `ADJUSTMENT`, `RETURN`), and user tracking.
-- **Reversal & Replacement:** Human counting errors are corrected through offsetting reversal entries, preserving full audit history.
-- **Packaging Unit Conversion:** Converts wholesale bulk sacks (e.g., 25 kg basmati rice) into individual retail consumer units (1 kg bags) automatically upon invoice approval.
-
-### 6. Fast POS Counter & Customer Demand Register
-- **Quick Counter Sale Entry:** Log sales in 2 clicks with instant stock decrement and live profit margin display.
-- **Shopper Demand Logger:** Track customer requests for products you do not currently stock.
-- **Opportunity Scoring:** AI calculates demand scores based on request frequency, category margins, and estimated turnover to recommend trial order quantities.
-
-### 7. Grounded Multi-Lingual AI Assistant
-- **Zero Hallucination Guarantee:** Answers are strictly grounded in your store's live database records. If data does not exist, the assistant says so plainly.
-- **Multilingual Query Support:** Ask questions fluently in:
-  - **English:** *"Which items are selling below cost?"*
-  - **తెలుగు (Telugu):** *"ఈ వారం ఏ వస్తువులు ఎక్కువ అమ్ముడయ్యాయి?"*
-  - **हिन्दी (Hindi):** *"किस सप्लायर ने इस महीने रेट बढ़ाया है?"*
-- **Evidence Drawer:** Every AI answer includes clickable database citations displaying the exact rows and tables referenced.
-
-### 8. Realtime Multi-Device WebSocket Sync
-- **Instant Synchronization:** Counter sales entered on a cashier's phone immediately update stock levels and dashboards on backoffice laptops.
-- **Live Connection Badge:** Displays green pulse status for active WebSocket sessions with automatic reconnect logic.
-
----
-
-## 🛠️ Technology Stack
-
-| Layer | Technology | Purpose |
-| :--- | :--- | :--- |
-| **Frontend Framework** | **Next.js 16** (App Router) | Server-rendered pages with Turbopack for sub-second hot reload |
-| **UI & Styling** | **Tailwind CSS + React 19** | Responsive, mobile-first design tokens with compact 32px touch targets |
-| **Iconography** | **Lucide React** | Clean, accessible SVG iconography |
-| **Backend API** | **FastAPI (Python 3.13)** | High-throughput asynchronous REST API with automatic OpenAPI generation |
-| **Database ORM** | **SQLAlchemy 2.0 + SQLite** | Strict schema validation, typed models, and transaction management |
-| **Realtime Sync** | **WebSockets (`/api/v1/ws/{id}`)** | Real-time bi-directional messaging between cashier and management |
-| **Security & Auth** | **Argon2id + HTTP-Only Cookies** | Secure password hashing, CSRF tokens, and tenant isolation |
-| **OCR Pipeline** | **Document AI + Local Parser** | High-accuracy document parsing with offline fallback for local environments |
-
----
-
-## 📁 Repository Directory Map
+## Repository layout
 
 ```text
 CSP Project/
 ├── backend/
+│   ├── alembic.ini
+│   ├── requirements.txt
 │   ├── app/
-│   │   ├── main.py              # Application entrypoint & REST API endpoints
-│   │   ├── models.py            # SQLAlchemy database tables & relational schemas
-│   │   ├── operations.py        # Core ledger transactions & inventory math
-│   │   ├── operations_api.py    # POS sales, customer demand & decision endpoints
-│   │   ├── integrations.py      # OCR parsing, invoice line extraction & ClamAV
-│   │   ├── security.py          # Argon2 authentication, session tokens & CSRF
-│   │   ├── realtime.py          # WebSocket connection pool & pub/sub broadcaster
-│   │   └── cli.py               # Database management (init, drop, seed commands)
-│   ├── tests/                   # 40 comprehensive unit & integration tests
-│   ├── procurement.db           # Local SQLite database (auto-generated)
-│   └── requirements.txt         # Pinned backend dependencies
-│
+│   │   ├── main.py                # Auth, catalog, documents, imports, baskets, settings, reset API
+│   │   ├── operations_api.py      # Branches, RFQs, POs, receipts, payables, transfers, reports
+│   │   ├── operations.py          # Transactional state transitions and branch rules
+│   │   ├── domain.py              # Stock ledger, forecasts, planner math, leaks, assistant queries
+│   │   ├── models.py              # SQLAlchemy tables and foreign-key relationships
+│   │   ├── integrations.py        # Zoho Books client, GST e-invoice parser, Document AI / ClamAV
+│   │   ├── imports.py             # CSV/XLSX preview, mapping, and atomic batch import
+│   │   ├── security.py            # Argon2id hashing, session/CSRF helpers, encryption, rate limit
+│   │   ├── realtime.py            # WebSocket connection manager
+│   │   ├── cli.py                 # CLI commands: init, seed, reset MFA, create user
+│   │   └── db.py, schemas.py, operations_schemas.py, branch_scope.py, metrics.py, scheduler.py
+│   ├── migrations/                # Alembic schema migrations
+│   └── tests/                     # Pytest suite (40 tests)
 ├── frontend/
 │   ├── app/
-│   │   ├── layout.tsx           # Global HTML shell, fonts & responsive providers
-│   │   ├── design.css           # ProcuraX design system, theme tokens & typography
-│   │   ├── login/               # Secure sign-in page with demo credentials
-│   │   ├── overview/            # High-level retail KPI command center
-│   │   ├── purchasing/          # Invoices dropzone, review workspace & planner
-│   │   ├── inventory/           # Stock ledger, catalog & adjustment manager
-│   │   └── intelligence/        # Profit leak engine & unmet demand register
-│   ├── components/
-│   │   ├── shell.tsx            # Desktop sidebar & mobile bottom navigation dock
-│   │   ├── quick-actions.tsx    # POS counter sale & customer request modal
-│   │   ├── invoices.tsx         # Invoice table, camera trigger & file dropzone
-│   │   ├── invoice-tools.tsx    # Split-screen review workspace & line reconciliation
-│   │   ├── procurement.tsx      # Smart replenishment calculator & budget optimizer
-│   │   └── workspace.tsx        # Store context provider & WebSocket state sync
-│   ├── next.config.ts           # Next.js build configuration & security headers
-│   └── package.json             # Pinned frontend dependencies & scripts
-│
-└── README.md                    # Project documentation
+│   │   ├── design.css             # Application styling and layout rules
+│   │   ├── login/page.tsx         # Sign-in screen
+│   │   └── (workspace)/           # Protected routes (overview, purchasing, inventory, intelligence, administration, notifications)
+│   ├── components/                # Page and form modules (shell, overview, procurement, inventory, invoices, finance, intelligence, platform-intelligence, catalog, administration, quick-actions, realtime-provider, workspace, ui)
+│   ├── lib/realtime.ts            # Reconnecting WebSocket client
+│   └── tests/operations.spec.ts   # Playwright end-to-end test
+├── docs/                          # COVERAGE.md, OPERATIONS.md, VERIFICATION.md
+├── samples/                       # CSV and e-invoice JSON import templates
+└── scripts/                       # setup.ps1, backup.ps1, restore.ps1, verify-backup.ps1
 ```
 
----
+## Local setup
 
-## 🧪 Automated Testing & Health Verification
+Requirements: Python 3.11+, Node.js 18+, npm, and Git.
 
-All backend and frontend systems include automated test suites. Run checks locally with the following commands:
+### 1. Start the backend API
 
-### 1. Backend Test Suite (Pytest)
+From the repository root in PowerShell:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r backend/requirements.txt
+
+Set-Location backend
+python -m app.cli init
+python -m app.cli seed
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+If you run Next.js against a different backend port, set `API_URL` before starting the frontend (defaults to `http://127.0.0.1:8000` in `frontend/next.config.ts`).
+
+Useful endpoints once running:
+- Health check: `http://127.0.0.1:8000/health`
+- OpenAPI docs: `http://127.0.0.1:8000/docs`
+
+### 2. Start the frontend
+
+In a second PowerShell terminal:
+
+```powershell
+Set-Location frontend
+npm install
+npm run dev -- -p 3001
+```
+
+Open `http://localhost:3001/login`.
+
+## Demo credentials and clean-slate reset
+
+Running `python -m app.cli seed` creates a sample store (`Asha Daily Mart`, 8 grocery items, 3 suppliers, and historical sales/purchase records) accessible with:
+
+- **Email:** `owner@procurax.local`
+- **Password:** `procurax123` (or `DEMO_PASSWORD` from `.env`)
+
+When you want to clear out test or sample records and start using real store data, use **Reset to Clean Slate** from the top banner or go to **Administration -> Business Settings -> System Preferences**:
+- **Clean Transactions Only:** Clears purchase orders, invoices, sales, stock movements, notifications, and unmet demand requests while keeping your registered products, branches, and suppliers.
+- **Complete Wipe:** Removes the catalog and suppliers as well so the workspace starts empty while keeping user logins intact.
+
+To rebuild the SQLite database completely from scratch via CLI:
+
 ```powershell
 Set-Location backend
-..\.venv\Scripts\python -m pytest tests -q
+..\.venv\Scripts\python -m app.cli init --drop
 ```
-*Output: **40 passed** in ~20 seconds.*
 
-### 2. Frontend TypeScript Typecheck
+## Replenishment calculation
+
+Order recommendations in `backend/app/domain.py` follow a periodic-review replenishment calculation bounded by shelf cover, storage limits, supplier pack size, MOQ, and available cash budget:
+
+```text
+Target Stock = daily_demand * (lead_days + review_days + safety_days)
+Needed Units = max(0, Target Stock - available_on_hand - on_order)
+```
+
+Quantities are rounded up to full supplier pack multiples, checked against storage caps and maximum cover days, and allocated across feasible supplier quotes using contribution per rupee spent.
+
+## Verification
+
+Run automated checks locally with:
+
 ```powershell
+# Backend suite (40 tests)
+Set-Location backend
+..\.venv\Scripts\python -m pytest tests -q
+
+# Frontend TypeScript check
 Set-Location frontend
 npm run typecheck
 ```
-*Output: **0 errors**, strict type safety verified.*
 
-### 3. API & Web Endpoint Health Check
+Quick HTTP health checks in PowerShell:
+
 ```powershell
-# In PowerShell:
 (Invoke-WebRequest -Uri 'http://127.0.0.1:8000/health' -UseBasicParsing).StatusCode
-# 200 OK
-
 (Invoke-WebRequest -Uri 'http://localhost:3001/login' -UseBasicParsing).StatusCode
-# 200 OK
 ```
 
----
-
-## ❓ Frequently Asked Questions (FAQ)
-
-<details>
-<summary><strong>Can I use my mobile phone to scan invoices?</strong></summary>
-
-**Yes.** Connect your phone to the same Wi-Fi network as your computer, find your computer's local IP address (e.g. `192.168.1.15`), and open `http://192.168.1.15:3001` in your mobile browser. Tap the central **Camera Scan** button in the bottom dock to snap physical bills directly.
-</details>
-
-<details>
-<summary><strong>Does ProcuraX support handwritten bills from local mandis?</strong></summary>
-
-**Yes.** ProcuraX's ingestion pipeline is specifically built to parse both formatted distributor GST invoices and informal handwritten *kaccha* receipts. Line items are extracted into the Review Workspace where you can quickly confirm quantities and prices before posting to inventory.
-</details>
-
-<details>
-<summary><strong>Is my store's pricing data kept private and secure?</strong></summary>
-
-**Yes.** All inventory quantities, supplier purchase rates, customer requests, and financial metrics are stored strictly in your local database. The AI assistant answers queries using direct, verified SQL queries against your local machine without sending your data to external public models.
-</details>
-
-<details>
-<summary><strong>How do I wipe the database and start fresh with my own store?</strong></summary>
-
-Run the following command in your terminal:
-```powershell
-Set-Location backend
-python -m app.cli init --drop
-```
-This drops all existing tables and re-initializes an empty, clean database ready for your business.
-</details>
-
----
-
-## 📄 License
-
-This project is licensed under the [MIT License](LICENSE).
+External connector limits (unconfigured Zoho Books and Google Document AI keys, greedy budget optimizer bounds, and deployment hardening notes) are documented in [docs/COVERAGE.md](docs/COVERAGE.md) and [docs/OPERATIONS.md](docs/OPERATIONS.md).

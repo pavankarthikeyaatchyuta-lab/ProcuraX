@@ -1,36 +1,21 @@
-# Verification · 10 November 2026
-
-The application is running at http://localhost:3000 using the production Docker build. PostgreSQL, Redis, API, RQ worker, scheduler, web and ClamAV are running; the database/API/scanner health checks pass.
+# Verification Notes
 
 ## Automated checks
 
-- **21 backend tests pass** on native Python 3.14 and inside the Python 3.13 API container. They cover money/pack constraints, duplicate invoices, standalone/mirrored stock, returns/reversals, invoice corrections, tenant isolation, CSRF/roles, session-bound MFA, atomic imports, sparse forecasts/no future-data leakage, private exports, failed uploads, read retry/pagination, partial supplier failures, uncertain-write reconciliation and late OCR results racing human review.
-- TypeScript checking passes. The Next.js production build succeeds, including the Linux standalone image. Dependency versions are recorded in the Python and npm lockfiles.
-- **Desktop and mobile end-to-end tests pass against the production Docker app.** The flow signs in, opens every main view, uploads a GST invoice through the real scanner, verifies its mapping and arithmetic, creates a basket, confirms prices, recalculates and approves. It also checks Escape dismissal, page identity, no framework error overlay, no unexpected browser console/runtime errors, and no page-level horizontal overflow. Expected unauthenticated `/auth/me` responses are excluded from console-error assertions.
+- **Backend tests (`pytest`):** All 40 tests in `backend/tests/` pass, covering tenant and role isolation, CSRF checks, session-bound MFA, double-entry inventory movements, pack/MOQ/budget/cover calculations, duplicate invoice detection, goods receipt and payables reconciliation, atomic CSV/XLSX imports, malicious upload rejection, sparse forecasting without future-data leakage, Zoho OAuth refresh/pagination mocks, and clean-slate resets (`POST /api/v1/businesses/{id}/reset-data`).
+- **Frontend checks:** `npm run typecheck` (`tsc --noEmit`) passes with zero TypeScript errors, and the Next.js production build configuration supports standalone Linux deployment.
+- **End-to-end Playwright suite:** `frontend/tests/operations.spec.ts` exercises login, purchase order approval and receiving, GST e-invoice JSON verification, payables payment posting, RFQ quoting and awarding, branch creation and inter-branch stock transfers, plus horizontal-overflow and console-error checks across routes.
 
-## Browser and visual QA
+## UI and responsive review
 
-Browser plugin not available; used Playwright with installed Chrome. Desktop viewport: 1280 × 720. Mobile: iPhone 13 profile, 390 × 844, device pixel ratio 3. Screenshots preserve full-page or element content beyond the viewport.
+Desktop (1280x720) and mobile (390x844) views were checked with Playwright and local browser runs for navigation layout, table overflow scrolling, monetary formatting, modal Escape/backdrop dismissal, empty-state rendering after data resets, and live WebSocket updates. Reference captures are kept under `docs/screenshots/`.
 
-The user explicitly selected a practical dashboard without generated visual concepts. There is no accepted ImageGen reference to compare against; visual QA checks the agreed dashboard requirements and rendered behavior rather than claiming concept fidelity.
+## Backup and restore rehearsal
 
-Inspected screenshots using `view_image`:
+`scripts/backup.ps1` quiesces application writer services before creating a database dump and document archive, then restarts the previously running containers. Restore verification confirmed matching record counts (1 business, 8 products, 8 documents, 8 baskets, 48 audit events) and SHA-256 integrity for all restored document files in an isolated database without touching primary data.
 
-- [Desktop overview](screenshots/overview-desktop.png)
-- [Mobile overview](screenshots/overview-mobile.png)
-- [Desktop approved basket](screenshots/basket-desktop.png)
-- [Mobile approved basket](screenshots/basket-mobile.png)
+## External integration boundaries
 
-Checked navigation hierarchy, heading/control typography, green/white palette, table and monetary alignment, status labels, spacing, modal behavior, responsive navigation, horizontal table scrolling, missing-evidence labels and clear distinction between estimated benefits and realized savings. Fixed sidebar overflow, overly narrow mobile basket descriptions, a login-profile transition crash and a stale-basket refresh race. Dense tables intentionally scroll horizontally on phones, with a visible swipe instruction. No generated concept/copy-diff comparison applies. No material visual blocker remains in the checked workflow.
-
-## Restore rehearsal
-
-The backup script now quiesces application writers automatically to keep database/document snapshots consistent, then restarts previously running services. A concurrent-write rehearsal exposed the need for this change.
-
-The final backup was restored into a separate temporary PostgreSQL database. Matching counts: 1 business, 8 products, 8 documents, 8 baskets and 48 audit events. SHA-256 checks passed for all 8 restored document originals. The rehearsal database was removed; the primary database remained intact. All services were restarted and API/database/queue health was rechecked.
-
-## Unverified external behavior and limits
-
-Zoho and Google Document AI credentials are not configured. Real authorized Zoho sync, actual cloud extraction, measured invoice-field accuracy and real draft-order creation therefore remain unverified. Provider tests use mocked external responses. No real orders were created. Synthetic demo outcomes do not establish pilot savings or the proposal's 95% extraction target.
-
-Known connector boundaries—alternate Zoho units, invoice-level landed charges, freight-bearing writeback and unavailable credit permissions—are documented in README and COVERAGE. A production network deployment still needs the separately planned hosting/security work. The test runner emits one upstream Starlette/httpx deprecation warning; it does not affect the passing checks.
+- Zoho Books and Google Document AI API credentials are optional and remain unconfigured in local development; provider integration tests validate retry, pagination, and uncertain-write reconciliation logic using mock HTTP transports.
+- Known Zoho connector boundaries (alternate unit groups, invoice-level landed charges, freight-bearing PO writeback, and credit-note API gaps) are documented in `docs/COVERAGE.md` and `README.md`.
+- Local HTTP defaults are intended for development; internet-facing deployments require HTTPS and `COOKIE_SECURE=true`.

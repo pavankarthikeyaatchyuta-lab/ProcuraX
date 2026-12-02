@@ -11,7 +11,7 @@ The single scheduler checks hourly Zoho sync eligibility and document retention 
 Use an encrypted destination. The backup script stops running web/API/worker/scheduler services for a consistent database/document snapshot, then restarts the services that were running:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/backup.ps1 -Destination D:\EncryptedBackups\Vyaya
+powershell -ExecutionPolicy Bypass -File scripts/backup.ps1 -Destination D:\EncryptedBackups\ProcuraX
 ```
 
 `backup.ps1` exports a PostgreSQL custom-format dump and a private-document archive. Keep `TOKEN_ENCRYPTION_KEY` separately in encrypted storage. Verify SHA-256 hashes after copying backups off the host. Retain daily encrypted backups for 30 days by default; operators are responsible for expiring copies on removable/offline media.
@@ -19,7 +19,7 @@ powershell -ExecutionPolicy Bypass -File scripts/backup.ps1 -Destination D:\Encr
 Restore only during a controlled maintenance window. The script stops writer services, restores database records and extracts originals, then restarts services. For a clean rehearsal, use a separate workspace/Compose project with fresh volumes and the same encryption key; do not point it at the live Zoho organization or start its scheduler. Set its client credentials blank to prevent provider calls.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/restore.ps1 -DatabaseDump D:\EncryptedBackups\Vyaya\database-TIMESTAMP.dump -DocumentArchive D:\EncryptedBackups\Vyaya\documents-TIMESTAMP.tar.gz -ConfirmReplace
+powershell -ExecutionPolicy Bypass -File scripts/restore.ps1 -DatabaseDump D:\EncryptedBackups\ProcuraX\database-TIMESTAMP.dump -DocumentArchive D:\EncryptedBackups\ProcuraX\documents-TIMESTAMP.tar.gz -ConfirmReplace
 ```
 
 Verify sign-in, tenant/product counts, a downloaded original's SHA-256, purchase evidence and an approved basket after every restore rehearsal. A database-only restore does not restore documents. An archive-only restore does not restore approval state or credentials.
