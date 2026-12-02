@@ -174,7 +174,8 @@ export function Shell({ children }: { children: ReactNode }) {
     [open, setOpen] = useState(false),
     [search, setSearch] = useState(""),
     [showResetModal, setShowResetModal] = useState(false),
-    [resetting, setResetting] = useState(false);
+    [resetting, setResetting] = useState(false),
+    [resetError, setResetError] = useState("");
 
   const notifications = useResource(
     w.business && w.branch ? "/workspace/notifications" : null,
@@ -199,18 +200,24 @@ export function Shell({ children }: { children: ReactNode }) {
 
   const handleResetCleanSlate = async (wipeCatalog: boolean = false) => {
     setResetting(true);
+    setResetError("");
     try {
       await w.api(
         `/businesses/${w.business}/reset-data?wipe_catalog=${wipeCatalog}`,
         "POST",
       );
-      w.setNotice(
-        "All sample data purged. Store is now operating on zero default data in real-time.",
-      );
+      const msg = wipeCatalog
+        ? "Complete workspace wipe finished. Catalog, suppliers, and all transactions have been cleared."
+        : "Clean slate activated. Transactions purged and stock reset to 0 while keeping registered catalog & suppliers.";
+      try {
+        sessionStorage.setItem("procurax_flash_notice", msg);
+      } catch {}
+      w.setNotice(msg);
+      await w.profile();
       setShowResetModal(false);
       window.location.reload();
     } catch (err: any) {
-      alert(err.message || "Failed to reset business data");
+      setResetError(err.message || "Failed to reset business data");
     } finally {
       setResetting(false);
     }
@@ -515,8 +522,11 @@ export function Shell({ children }: { children: ReactNode }) {
         <MobileBottomNav path={path} onOpenMenu={() => setOpen(true)} />
 
         {showResetModal && (
-          <div className="modal-overlay">
-            <div className="modal-box">
+          <div
+            className="modal-overlay"
+            onClick={() => !resetting && setShowResetModal(false)}
+          >
+            <div className="modal-box" onClick={(e) => e.stopPropagation()}>
               <div className="modal-header">
                 <span className="modal-icon-wrap">
                   <RefreshCw size={18} />
@@ -527,9 +537,14 @@ export function Shell({ children }: { children: ReactNode }) {
                 </div>
               </div>
               <p className="modal-body-text">
-                This will purge all mock purchase orders, supplier invoices, sales transactions, unmet customer requests, and price anomalies.
+                This will purge all purchase orders, supplier invoices, sales transactions, unmet customer requests, and price anomalies.
                 Your business and staff accounts will remain intact. Choose how you would like to reset:
               </p>
+              {resetError && (
+                <div className="error" style={{ marginBottom: "14px" }}>
+                  {resetError}
+                </div>
+              )}
               <div className="modal-options">
                 <button
                   type="button"
@@ -557,7 +572,7 @@ export function Shell({ children }: { children: ReactNode }) {
                   onClick={() => setShowResetModal(false)}
                   className="button secondary"
                 >
-                  Cancel
+                  {resetting ? "Resetting…" : "Cancel"}
                 </button>
               </div>
             </div>

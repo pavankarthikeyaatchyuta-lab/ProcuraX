@@ -63,7 +63,20 @@ def latest_stock(db, bid, pid):
 
 def inventory(db, business):
     result = []
-    for p in rows(db, Product, business.id):
+    settings = business.settings or {}
+    lead_days = dec(settings.get("lead_days", 3))
+    safety_days = dec(settings.get("safety_days", 2))
+    products_list = rows(db, Product, business.id)
+    forecast_demand = (
+        {
+            f["product_id"]: dec(f["daily_demand"])
+            for f in forecasts(db, business)
+            if f.get("daily_demand") is not None
+        }
+        if products_list
+        else {}
+    )
+    for p in products_list:
         snapshot = latest_stock(db, business.id, p.id)
         ledger = db.scalar(
             select(func.coalesce(func.sum(Movement.qty), 0)).where(
@@ -116,6 +129,15 @@ def inventory(db, business):
                 ),
                 ZERO,
             )
+        configured_rop = (p.metadata_ or {}).get("reorder_level")
+        if configured_rop is not None and str(configured_rop).strip() != "":
+            reorder_point = dec(configured_rop)
+        elif p.id in forecast_demand and forecast_demand[p.id] > ZERO:
+            reorder_point = (
+                forecast_demand[p.id] * (lead_days + safety_days)
+            ).quantize(D("1"), rounding=ROUND_CEILING)
+        else:
+            reorder_point = None
         result.append(
             {
                 "product_id": p.id,
@@ -125,6 +147,9 @@ def inventory(db, business):
                 "reserved": str(reserved),
                 "available": str(max(ZERO, onhand - reserved)),
                 "on_order": str((snapshot.on_order if snapshot else ZERO) + pending),
+                "reorder_point": str(reorder_point)
+                if reorder_point is not None
+                else None,
                 "reconciliation_gap": str(gap) if gap is not None else None,
                 "updated": updated.isoformat() if updated else None,
                 "stale": not updated or now() - updated > timedelta(hours=24),

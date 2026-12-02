@@ -248,7 +248,7 @@ export function Planner() {
         id: String(r.product_id || r.id || idx + 1),
         product: r.product_name || r.product || "Product",
         current_stock: r.current_stock ?? 0,
-        suggested_qty: r.suggested_qty ?? 10,
+        suggested_qty: r.suggested_qty ?? 0,
         est_cost: r.est_cost ?? 0,
         reason: r.reason || "Reorder alert",
       }))

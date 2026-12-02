@@ -36,12 +36,25 @@ export function Stock() {
     : Array.isArray(stock.data?.items)
       ? stock.data.items
       : [];
-  const totalSKUs = stockItems.length;
-  const inStockCount = stockItems.filter((s: Row) => Number(s.available) > 10).length;
-  const lowStockCount = stockItems.filter((s: Row) => Number(s.available) > 0 && Number(s.available) <= 10).length;
-  const outOfStockCount = stockItems.filter((s: Row) => Number(s.available) <= 0).length;
+  const getReorderPoint = (s: Row) =>
+    s.reorder_point !== null && s.reorder_point !== undefined && s.reorder_point !== ""
+      ? Number(s.reorder_point)
+      : 0;
 
-  const reorderAlerts = stockItems.filter((s: Row) => Number(s.available) <= 10);
+  const totalSKUs = stockItems.length;
+  const outOfStockCount = stockItems.filter((s: Row) => Number(s.available) <= 0).length;
+  const lowStockCount = stockItems.filter((s: Row) => {
+    const qty = Number(s.available);
+    const rop = getReorderPoint(s);
+    return qty > 0 && rop > 0 && qty <= rop;
+  }).length;
+  const inStockCount = totalSKUs - outOfStockCount - lowStockCount;
+
+  const reorderAlerts = stockItems.filter((s: Row) => {
+    const qty = Number(s.available);
+    const rop = getReorderPoint(s);
+    return qty <= 0 || (rop > 0 && qty <= rop);
+  });
 
   return (
     <div className="inventory-stock-page">
@@ -120,7 +133,7 @@ export function Stock() {
                     className="record-link"
                   >
                     <strong>{s.name}</strong>
-                    <small style={{ display: "block", color: "#64748b" }}>{s.sku || "SKU-001"}</small>
+                    <small style={{ display: "block", color: "#64748b" }}>{s.sku || "—"}</small>
                   </Link>
                 ),
               },
@@ -134,18 +147,21 @@ export function Stock() {
                 key: "reorder_point",
                 label: "Reorder Level",
                 numeric: true,
-                render: (s) => number(s.reorder_point || 20),
+                render: (s) => {
+                  const rop = getReorderPoint(s);
+                  return rop > 0 ? number(rop) : "—";
+                },
               },
               {
                 key: "status",
                 label: "Status",
                 render: (s) => {
                   const qty = Number(s.available);
-                  const rop = Number(s.reorder_point || 20);
+                  const rop = getReorderPoint(s);
                   if (qty <= 0) {
                     return <span style={{ color: "#ef4444", fontWeight: 600, fontSize: "12px", background: "#fef2f2", padding: "3px 8px", borderRadius: "9999px" }}>● Out of Stock</span>;
                   }
-                  if (qty <= rop) {
+                  if (rop > 0 && qty <= rop) {
                     return <span style={{ color: "#d97706", fontWeight: 600, fontSize: "12px", background: "#fffbeb", padding: "3px 8px", borderRadius: "9999px" }}>● Low Stock</span>;
                   }
                   return <span style={{ color: "#10b981", fontWeight: 600, fontSize: "12px", background: "#ecfdf5", padding: "3px 8px", borderRadius: "9999px" }}>● In Stock</span>;
@@ -200,7 +216,7 @@ export function Stock() {
                     className="record-link"
                   >
                     <strong>{s.name}</strong>
-                    <small style={{ display: "block", color: "#64748b" }}>{s.sku}</small>
+                    <small style={{ display: "block", color: "#64748b" }}>{s.sku || "—"}</small>
                   </Link>
                 ),
               },
@@ -214,7 +230,10 @@ export function Stock() {
                 key: "reorder_point",
                 label: "Reorder Level",
                 numeric: true,
-                render: (s) => number(s.reorder_point || 20),
+                render: (s) => {
+                  const rop = getReorderPoint(s);
+                  return rop > 0 ? number(rop) : "—";
+                },
               },
               {
                 key: "action",

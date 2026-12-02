@@ -76,6 +76,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, []);
   useEffect(() => {
     profile();
+    try {
+      const flash = sessionStorage.getItem("procurax_flash_notice");
+      if (flash) {
+        sessionStorage.removeItem("procurax_flash_notice");
+        setNotice(flash);
+      }
+    } catch {}
   }, [profile]);
   const base = "/businesses/" + business;
   const api = useCallback(

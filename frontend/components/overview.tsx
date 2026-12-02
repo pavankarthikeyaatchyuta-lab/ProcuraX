@@ -405,13 +405,15 @@ export function Overview() {
           </div>
 
           <div className="trend-chart-container">
-            <div className="trend-y-axis">
-              <span>{maxSpend > 0 ? money(maxSpend) : "₹1.0L"}</span>
-              <span>{maxSpend > 0 ? money(maxSpend * 0.75) : "₹75K"}</span>
-              <span>{maxSpend > 0 ? money(maxSpend * 0.5) : "₹50K"}</span>
-              <span>{maxSpend > 0 ? money(maxSpend * 0.25) : "₹25K"}</span>
-              <span>₹0</span>
-            </div>
+            {maxSpend > 0 && (
+              <div className="trend-y-axis">
+                <span>{money(maxSpend)}</span>
+                <span>{money(maxSpend * 0.75)}</span>
+                <span>{money(maxSpend * 0.5)}</span>
+                <span>{money(maxSpend * 0.25)}</span>
+                <span>₹0</span>
+              </div>
+            )}
             {trendMonths.length > 0 ? (
               <div className="trend-bars-wrapper">
                 {trendMonths.map((bar: any) => (
@@ -499,29 +501,32 @@ export function SpendChart({ data }: { data?: Array<{ label?: string; month?: st
         label: d.label || d.month || "Period",
         amount: Number(d.amount ?? d.total ?? 0),
       }))
-    : [
-        { label: "Jul", amount: 180000 },
-        { label: "Aug", amount: 220000 },
-        { label: "Sep", amount: 250000 },
-        { label: "Oct", amount: 210000 },
-        { label: "Nov", amount: 290000 },
-        { label: "Dec", amount: 340000 },
-      ];
+    : [];
 
-  const max = Math.max(...chartData.map((d) => d.amount), 1);
+  if (chartData.length === 0) {
+    return (
+      <div className="trend-chart-container" style={{ height: "160px", justifyContent: "center", alignItems: "center", color: "#64748b", fontSize: "13px" }}>
+        No monthly purchase spend recorded yet.
+      </div>
+    );
+  }
+
+  const max = Math.max(...chartData.map((d) => d.amount), 0);
 
   return (
     <div className="trend-chart-container" style={{ height: "160px" }}>
-      <div className="trend-y-axis">
-        <span>₹{(max / 100000).toFixed(1)}L</span>
-        <span>₹{(max * 0.75 / 100000).toFixed(1)}L</span>
-        <span>₹{(max * 0.5 / 100000).toFixed(1)}L</span>
-        <span>₹{(max * 0.25 / 100000).toFixed(1)}L</span>
-        <span>₹0</span>
-      </div>
+      {max > 0 && (
+        <div className="trend-y-axis">
+          <span>₹{(max / 100000).toFixed(1)}L</span>
+          <span>₹{(max * 0.75 / 100000).toFixed(1)}L</span>
+          <span>₹{(max * 0.5 / 100000).toFixed(1)}L</span>
+          <span>₹{(max * 0.25 / 100000).toFixed(1)}L</span>
+          <span>₹0</span>
+        </div>
+      )}
       <div className="trend-bars-wrapper">
         {chartData.map((bar, i) => {
-          const heightPercent = Math.max(8, Math.round((bar.amount / max) * 100));
+          const heightPercent = max > 0 && bar.amount > 0 ? Math.max(4, Math.round((bar.amount / max) * 100)) : 0;
           return (
             <div key={i} className="trend-bar-col" title={`${bar.label}: ₹${bar.amount.toLocaleString("en-IN")}`}>
               <div className="trend-bar-fill" style={{ height: `${heightPercent}%` }} />

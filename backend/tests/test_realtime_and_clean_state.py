@@ -39,8 +39,59 @@ def test_zero_data_domain_safety(setup):
 
 
 def test_clean_slate_reset_api(setup):
+    from datetime import date as dt_date
+    from app.models import Movement, Line, Basket, Notification, Branch, Audit
     client, factory, ids = setup
     business_id = ids["business"]
+
+    # Seed transactional records with foreign key references (transactions -> movements/lines, baskets, notifications)
+    with factory() as db:
+        branch = db.query(Branch).filter(Branch.business_id == business_id).first()
+        product = db.query(Product).filter(Product.business_id == business_id).first()
+        tx = Transaction(
+            business_id=business_id,
+            branch_id=branch.id if branch else None,
+            source="pos",
+            source_key="reset-fk-test-1",
+            kind="sale",
+            invoice_no="POS-991",
+            date=dt_date.today(),
+            total=Decimal("56.00"),
+        )
+        db.add(tx)
+        db.flush()
+        db.add(
+            Line(
+                business_id=business_id,
+                branch_id=branch.id if branch else None,
+                transaction_id=tx.id,
+                product_id=product.id,
+                qty=Decimal("2"),
+                unit_cost=Decimal("28"),
+                cash_unit=Decimal("28"),
+            )
+        )
+        db.add(
+            Movement(
+                business_id=business_id,
+                branch_id=branch.id if branch else None,
+                product_id=product.id,
+                transaction_id=tx.id,
+                qty=Decimal("-2"),
+                kind="sale",
+                reason="pos_sale",
+            )
+        )
+        db.add(
+            Basket(
+                business_id=business_id,
+                branch_id=branch.id if branch else None,
+                budget=Decimal("5000"),
+            )
+        )
+        if branch:
+            branch.committed = Decimal("1250.00")
+        db.commit()
 
     # First add a customer demand request
     resp = client.post(
@@ -54,7 +105,7 @@ def test_clean_slate_reset_api(setup):
     )
     assert resp.status_code == 201
 
-    # Call reset data endpoint
+    # Call reset data endpoint (transactions only)
     reset_resp = client.post(
         f"/api/v1/businesses/{business_id}/reset-data",
         params={"wipe_catalog": False},
@@ -62,10 +113,31 @@ def test_clean_slate_reset_api(setup):
     assert reset_resp.status_code == 200
     assert reset_resp.json()["status"] == "success"
 
-    # Verify demand requests were purged
+    # Verify transactional & FK-dependent records were purged cleanly, demo cleared, and committed reset
     with factory() as db:
-        unmet = db.query(UnmetDemandRequest).filter(UnmetDemandRequest.business_id == business_id).all()
-        assert len(unmet) == 0
+        assert db.query(UnmetDemandRequest).filter(UnmetDemandRequest.business_id == business_id).count() == 0
+        assert db.query(Transaction).filter(Transaction.business_id == business_id).count() == 0
+        assert db.query(Movement).filter(Movement.business_id == business_id).count() == 0
+        assert db.query(Line).filter(Line.business_id == business_id).count() == 0
+        assert db.query(Basket).filter(Basket.business_id == business_id).count() == 0
+        assert db.query(Notification).filter(Notification.business_id == business_id).count() == 0
+        assert db.query(Product).filter(Product.business_id == business_id).count() > 0
+        b = db.get(Business, business_id)
+        assert b.demo is False
+        branch = db.query(Branch).filter(Branch.business_id == business_id).first()
+        if branch:
+            assert branch.committed == Decimal("0")
+        assert db.query(Audit).filter(Audit.business_id == business_id, Audit.action == "reset_data").count() == 1
+
+    # Verify wipe_catalog=True also succeeds cleanly
+    wipe_resp = client.post(
+        f"/api/v1/businesses/{business_id}/reset-data",
+        params={"wipe_catalog": True},
+    )
+    assert wipe_resp.status_code == 200
+    with factory() as db:
+        assert db.query(Product).filter(Product.business_id == business_id).count() == 0
+        assert db.query(Supplier).filter(Supplier.business_id == business_id).count() == 0
 
 
 def test_websocket_connection_and_handshake(setup):

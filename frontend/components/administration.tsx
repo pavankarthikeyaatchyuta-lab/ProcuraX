@@ -161,14 +161,14 @@ export function BranchForm() {
               key: "budget",
               label: "Purchasing budget (₹)",
               type: "number",
-              value: b?.budget || 200000,
+              value: b ? b.budget : 200000,
               required: true,
             },
             {
               key: "manager_limit",
               label: "Per-order manager approval limit (₹)",
               type: "number",
-              value: b?.manager_limit || 20000,
+              value: b ? b.manager_limit : 20000,
               required: true,
             },
             {
@@ -685,7 +685,7 @@ export function Settings() {
                 </div>
               </div>
 
-              <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
+              <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", marginBottom: "20px" }}>
                 <a
                   className="button secondary"
                   href={"/api/v1" + w.base + "/export?branch_id=" + w.branch}
@@ -698,6 +698,66 @@ export function Settings() {
                   <Building2 size={15} />
                   Manage Branches & Team
                 </Link>
+              </div>
+
+              <div style={{ padding: "14px", background: "#fef2f2", borderRadius: "8px", border: "1px solid #fecaca" }}>
+                <strong style={{ color: "#991b1b" }}>Reset Workspace Data (Clean Slate)</strong>
+                <div style={{ fontSize: "12px", color: "#7f1d1d", marginTop: "4px", marginBottom: "12px" }}>
+                  Purge transactional history, invoices, purchase orders, and stock balances cleanly while keeping user access intact.
+                </div>
+                <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="button secondary"
+                    disabled={saving || !b}
+                    onClick={async () => {
+                      setSaving(true);
+                      setSaveError("");
+                      try {
+                        await w.api(`/businesses/${w.business}/reset-data?wipe_catalog=false`, "POST");
+                        try {
+                          sessionStorage.setItem(
+                            "procurax_flash_notice",
+                            "Clean slate activated. Transactions purged and stock reset to 0 while keeping registered catalog & suppliers.",
+                          );
+                        } catch {}
+                        window.location.reload();
+                      } catch (err: any) {
+                        setSaveError(err.message || "Failed to reset transactions");
+                      } finally {
+                        setSaving(false);
+                      }
+                    }}
+                  >
+                    Clean Transactions Only
+                  </button>
+                  <button
+                    type="button"
+                    className="button secondary"
+                    style={{ color: "#b91c1c", borderColor: "#fca5a5" }}
+                    disabled={saving || !b}
+                    onClick={async () => {
+                      setSaving(true);
+                      setSaveError("");
+                      try {
+                        await w.api(`/businesses/${w.business}/reset-data?wipe_catalog=true`, "POST");
+                        try {
+                          sessionStorage.setItem(
+                            "procurax_flash_notice",
+                            "Complete workspace wipe finished. Catalog, suppliers, and all transactions have been cleared.",
+                          );
+                        } catch {}
+                        window.location.reload();
+                      } catch (err: any) {
+                        setSaveError(err.message || "Failed to wipe workspace data");
+                      } finally {
+                        setSaving(false);
+                      }
+                    }}
+                  >
+                    Complete Wipe (Empty Canvas)
+                  </button>
+                </div>
               </div>
             </div>
           )}

@@ -819,7 +819,12 @@ async def upload_document(
     content = await file.read(10_000_001)
     if len(content) > 10_000_000:
         raise HTTPException(413, "Maximum upload is 10 MB")
-    name = Path(file.filename or "invoice").name
+    raw_filename = (file.filename or "").strip()
+    name = (
+        Path(raw_filename).name
+        if raw_filename
+        else f"supplier-invoice-{today().isoformat()}.jpg"
+    )
     suffix = Path(name).suffix.lower()
     if suffix not in (".pdf", ".png", ".jpg", ".jpeg", ".json"):
         raise HTTPException(415, "Use PDF, PNG, JPEG or e-invoice JSON")
@@ -964,7 +969,9 @@ def template(business_id, kind, user=Depends(access)):
     return Response(
         ",".join(TEMPLATES[kind]) + "\n",
         media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="{kind}.csv"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="procurax-{kind}-template.csv"'
+        },
     )
 
 
@@ -1988,48 +1995,95 @@ async def reset_business_data(
     if not b:
         raise HTTPException(404, "Business not found")
 
-    # Clean out transactional and demand records in foreign key order
+    # Collect stored document file paths before purging database records
+    doc_paths = [
+        Path(p)
+        for p in db.scalars(
+            select(Document.path).where(Document.business_id == b.id)
+        ).all()
+        if p
+    ]
+    doc_dir = DATA / b.id
+
+    # Break self-referential FK on movements before deleting
+    db.execute(
+        update(Movement).where(Movement.business_id == b.id).values(reversal_of=None)
+    )
+
+    # Delete transactional, fulfillment, financial, and signal records in strict FK child->parent order
     models_to_clear = [
-        Line,
-        Transaction,
-        Movement,
-        LostSale,
-        OrderAttempt,
-        InvoiceAllocation,
-        GoodsReceipt,
-        OrderLine,
-        PurchaseOrder,
-        RFQ,
-        Payable,
         Payment,
         SupplierCredit,
+        InvoiceAllocation,
+        GoodsReceipt,
         ApprovalRequest,
-        Notification,
-        Document,
+        OrderLine,
+        PurchaseOrder,
+        OrderAttempt,
+        Basket,
+        RFQ,
+        Payable,
+        Line,
+        Movement,
+        Transaction,
+        LostSale,
         Receipt,
+        Transfer,
+        Notification,
+        Job,
+        Document,
+        Stock,
         UnmetDemandRequest,
         LocalMarketSignal,
     ]
     for model in models_to_clear:
         db.execute(delete(model).where(model.business_id == b.id))
 
+    # Reset committed branch allocations back to zero
+    db.execute(
+        update(Branch).where(Branch.business_id == b.id).values(committed=Decimal("0"))
+    )
+
     if wipe_catalog:
-        for model in [Quote, Alias, Stock, BranchProduct, Product, Supplier]:
+        for model in [Quote, Alias, BranchProduct, Product, Supplier]:
             db.execute(delete(model).where(model.business_id == b.id))
     else:
-        # Reset stock on hand to zero and clear quotes
-        db.execute(update(Stock).where(Stock.business_id == b.id).values(on_hand=Decimal("0")))
         db.execute(delete(Quote).where(Quote.business_id == b.id))
 
+    b.demo = False
+    b.version += 1
+
+    audit(
+        db,
+        b.id,
+        user.email,
+        "reset_data",
+        "business",
+        {"wipe_catalog": wipe_catalog},
+    )
     db.commit()
-    audit(db, b.id, user.email, "reset_data", "business", {"wipe_catalog": wipe_catalog})
+
+    # Remove uploaded invoice/document files on disk after commit succeeds
+    for fp in doc_paths:
+        try:
+            if fp.is_file():
+                fp.unlink()
+        except OSError:
+            pass
+    if doc_dir.is_dir():
+        for fp in doc_dir.iterdir():
+            if fp.is_file():
+                try:
+                    fp.unlink()
+                except OSError:
+                    pass
 
     event = RealtimeEvent(
         event_id=uid(),
         type="DATA_RESET",
         business_id=b.id,
         title="Clean Slate Activated",
-        message="All mock and sample transactions have been purged. System running with zero default data.",
+        message="All transactional and sample records have been cleared. Workspace is operating cleanly.",
         data={"wipe_catalog": wipe_catalog},
     )
     background.add_task(manager.broadcast, b.id, event)
