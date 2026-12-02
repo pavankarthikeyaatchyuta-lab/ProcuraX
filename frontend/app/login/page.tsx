@@ -34,8 +34,8 @@ function ProcuraXLogo() {
 
 export default function Login(){
   const {me,profile}=useWorkspace(),router=useRouter();
-  const [email, setEmail] = useState('owner@vyaya.local');
-  const [password, setPassword] = useState('password123');
+  const [email, setEmail] = useState('owner@procurax.local');
+  const [password, setPassword] = useState('procurax123');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -121,7 +121,7 @@ export default function Login(){
             </button>
           </form>
           <div className="login-footnote" style={{marginTop: '20px'}}>
-            Demo Credentials: <strong>owner@vyaya.local</strong> / <strong>password123</strong><br/>
+            Demo Credentials: <strong>owner@procurax.local</strong> / <strong>procurax123</strong><br/>
             Your business records stay isolated and securely stored in your local workspace.
           </div>
         </div>

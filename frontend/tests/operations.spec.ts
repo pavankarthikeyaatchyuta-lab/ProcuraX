@@ -3,7 +3,7 @@ import fs from 'node:fs';import path from 'node:path';
 const env=fs.readFileSync(path.resolve('..','.env'),'utf8');const password=process.env.DEMO_PASSWORD||env.match(/^DEMO_PASSWORD=(.*)$/m)?.[1].trim();
 test('full purchasing, payment, RFQ and multi-branch workflow',async({page},info)=>{
  const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error'&&!m.text().includes('401 (Unauthorized)'))errors.push(m.text())});
- await page.goto('/login');await page.getByLabel('Email address').fill('owner@vyaya.local');await page.getByLabel('Password',{exact:true}).fill(password!);await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('heading',{name:'Business overview',exact:true})).toBeVisible();
+ await page.goto('/login');await page.getByLabel('Email address').fill('owner@procurax.local');await page.getByLabel('Password',{exact:true}).fill(password!);await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('heading',{name:'Business overview',exact:true})).toBeVisible();
  await expect(page.getByText('Verified purchase spend',{exact:true}).first()).toBeVisible();
  const me=await (await page.request.get('/api/v1/auth/me')).json();const bid=me.businesses[0].id;const prefix='/api/v1/businesses/'+bid;
  await page.goto('/purchasing/orders/new');await page.getByLabel('Order supplier').selectOption({label:'Sunrise Distributors'});await page.getByLabel('Quote line 1').selectOption({index:1});await page.getByLabel('Quantity line 1').fill('24');await page.getByRole('button',{name:'Create purchase order',exact:true}).click();await expect(page).toHaveURL(/\/purchasing\/orders\/[a-f0-9]+$/);

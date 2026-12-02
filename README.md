@@ -81,8 +81,8 @@ Navigate to [http://localhost:3001/login](http://localhost:3001/login):
 
 | Field | Value | Notes |
 | :--- | :--- | :--- |
-| **Email** | `owner@vyaya.local` | Pre-configured Store Owner |
-| **Password** | `password123` | Demo password |
+| **Email** | `owner@procurax.local` | Pre-configured Store Owner |
+| **Password** | `procurax123` | Demo password |
 | **Pre-loaded Store** | *Balaji Kirana & General Store* | 50+ retail SKUs, sales records, vendor quotes, and inventory |
 
 > *Tip: You can reset to a pristine demo state at any time using the **Reset to Clean Slate** button in the top navigation banner.*

@@ -17,11 +17,11 @@ def seed():
         if db.scalar(select(Business).where(Business.demo == True)):
             print("Demo already exists. Existing credentials were not changed.")
             return
-        password = os.getenv("DEMO_PASSWORD") or secrets.token_urlsafe(18)
+        password = os.getenv("DEMO_PASSWORD") or "procurax123"
         b = Business(name="Asha Daily Mart", demo=True)
         db.add(b)
         db.flush()
-        u = User(email="owner@vyaya.local", password=hasher.hash(password))
+        u = User(email="owner@procurax.local", password=hasher.hash(password))
         db.add(u)
         db.flush()
         db.add(Membership(business_id=b.id, user_id=u.id, role="owner"))
