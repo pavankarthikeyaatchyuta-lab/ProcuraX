@@ -1,7 +1,9 @@
 from .db import today
 import csv
+import hashlib
 import io
 import json
+import re
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from sqlalchemy import select
@@ -96,6 +98,118 @@ def read_table(content, name):
     raise ValueError("Use CSV or XLSX")
 
 
+def _generate_sku(db, business_id: str, name: str) -> str:
+    tokens = re.sub(r"[^A-Z0-9]+", "-", name.upper()).strip("-")
+    prefix = (tokens[:10].strip("-") or "SKU")
+    digest = hashlib.sha1(name.encode("utf-8")).hexdigest()[:4].upper()
+    candidate = f"{prefix}-{digest}"
+    suffix = 1
+    while db.scalar(
+        select(Product.id).where(
+            Product.business_id == business_id, Product.sku == candidate
+        )
+    ):
+        suffix += 1
+        candidate = f"{prefix}-{digest}-{suffix}"
+    return candidate
+
+
+def _resolve_or_create_product(db, business, line, supplier_id: str | None, actor: str) -> Product:
+    """Resolve an existing product or dynamically register a new product from a verified bill."""
+    pid = (line.product_id or "").strip()
+    if pid and pid != "__new__" and not getattr(line, "create_product", False):
+        return owned(db, Product, pid, business.id)
+
+    name = (getattr(line, "new_name", "") or line.raw_description or "").strip()
+    if not name:
+        raise HTTPException(
+            422, "Product description is required to add a new product from an invoice"
+        )
+
+    requested_sku = (getattr(line, "new_sku", "") or "").strip()
+    existing = None
+    if requested_sku:
+        existing = db.scalar(
+            select(Product).where(
+                Product.business_id == business.id, Product.sku == requested_sku
+            )
+        )
+    if not existing:
+        lowered = name.lower()
+        for cand in rows(db, Product, business.id):
+            if cand.name.strip().lower() == lowered:
+                existing = cand
+                break
+    if not existing and line.raw_description:
+        sup = db.get(Supplier, supplier_id) if supplier_id else None
+        for sk in [supplier_id or "", (sup.gstin if sup else ""), ""]:
+            alias = db.scalar(
+                select(Alias).where(
+                    Alias.business_id == business.id,
+                    Alias.supplier_key == sk,
+                    Alias.text == line.raw_description.strip(),
+                )
+            )
+            if alias:
+                existing = db.get(Product, alias.product_id)
+                if existing:
+                    break
+
+    if existing:
+        p = existing
+    else:
+        sku = requested_sku or _generate_sku(db, business.id, name)
+        sell_price = (
+            line.sell_price
+            if getattr(line, "sell_price", None) is not None
+            else Decimal("0")
+        )
+        metadata = {}
+        if getattr(line, "reorder_level", None) is not None:
+            metadata["reorder_level"] = float(line.reorder_level)
+        p = Product(
+            business_id=business.id,
+            sku=sku,
+            name=name,
+            unit=(line.unit or "unit").strip() or "unit",
+            pack=line.factor or Decimal("1"),
+            sell_price=sell_price,
+            metadata_=metadata,
+        )
+        db.add(p)
+        db.flush()
+        audit(
+            db,
+            business.id,
+            actor,
+            "product.created_from_invoice",
+            p.id,
+            {"sku": p.sku, "name": p.name, "unit": p.unit},
+        )
+
+    raw_desc = (line.raw_description or "").strip()
+    if raw_desc:
+        supplier_key = supplier_id or ""
+        if not db.scalar(
+            select(Alias.id).where(
+                Alias.business_id == business.id,
+                Alias.supplier_key == supplier_key,
+                Alias.text == raw_desc,
+            )
+        ):
+            db.add(
+                Alias(
+                    business_id=business.id,
+                    product_id=p.id,
+                    supplier_key=supplier_key,
+                    text=raw_desc,
+                    factor=line.factor or Decimal("1"),
+                )
+            )
+            db.flush()
+    return p
+
+
 def post_transaction(
     db,
     business,
@@ -161,7 +275,8 @@ def post_transaction(
     db.add(tx)
     db.flush()
     for line in lines:
-        p = owned(db, Product, line.product_id, business.id)
+        p = _resolve_or_create_product(db, business, line, supplier_id, actor)
+        line.product_id = p.id
         units = line.qty * line.factor
         if units != units.quantize(Decimal(".0001")):
             raise HTTPException(

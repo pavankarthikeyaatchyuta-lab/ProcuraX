@@ -153,3 +153,111 @@ def test_websocket_connection_and_handshake(setup):
         websocket.send_text("ping")
         pong = websocket.receive_text()
         assert pong == "pong"
+
+
+def test_offline_ocr_and_dynamic_product_inventory_creation(setup, monkeypatch, tmp_path):
+    import io
+    from datetime import date as dt_date
+    from PIL import Image, ImageDraw
+    from app.models import Document, Alias
+
+    client, factory, ids = setup
+    business_id = ids["business"]
+    monkeypatch.setattr("app.integrations.SessionLocal", factory)
+    monkeypatch.setattr("app.main.DATA", tmp_path)
+
+    # Render an actual synthetic wholesale invoice PNG image
+    img = Image.new("RGB", (900, 480), "white")
+    draw = ImageDraw.Draw(img)
+    bill_lines = [
+        "DECCAN FRESH WHOLESALERS",
+        "GSTIN: 36AAACD5678E1Z2",
+        f"Invoice No: DFW-108   Date: {dt_date.today().isoformat()}",
+        "Item                        Qty   Rate   Amount",
+        "Organic Brown Rice 5kg        6  320.00  1920.00",
+        "Cold Pressed Sesame Oil 1L    4  240.00   960.00",
+        "Grand Total: 2880.00",
+    ]
+    for idx, line in enumerate(bill_lines):
+        draw.text((24, 24 + idx * 42), line, fill="black")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    # Upload PNG invoice without requiring EU cloud consent (runs local offline OCR)
+    up = client.post(
+        f"/api/v1/businesses/{business_id}/documents",
+        files={"file": ("deccan-bill.png", png_bytes, "image/png")},
+    )
+    assert up.status_code == 202
+    doc_id = up.json()["payload"]["document_id"]
+
+    doc_resp = client.get(f"/api/v1/businesses/{business_id}/documents/{doc_id}")
+    assert doc_resp.status_code == 200
+    doc_data = doc_resp.json()
+    assert doc_data["status"] == "review"
+    extracted = doc_data["extracted"]
+    assert extracted.get("ocr_engine", "").startswith("offline:")
+    assert extracted.get("lines")
+
+    # Verify the bill registering both a new supplier and new products dynamically
+    verify_payload = {
+        "version": doc_data["version"],
+        "supplier_id": "__new__",
+        "new_supplier_name": "Deccan Fresh Wholesalers",
+        "new_supplier_gstin": "36AAACD5678E1Z2",
+        "invoice_no": "DFW-108",
+        "date": dt_date.today().isoformat(),
+        "total": "2880.00",
+        "lines": [
+            {
+                "product_id": "__new__",
+                "create_product": True,
+                "new_name": "Organic Brown Rice 5kg",
+                "new_sku": "OBR-5KG",
+                "sell_price": "390.00",
+                "reorder_level": "5",
+                "raw_description": "Organic Brown Rice 5kg",
+                "qty": "6",
+                "factor": "1",
+                "unit": "bag",
+                "rate": "320.00",
+                "discount": "0",
+                "tax_pct": "0",
+                "freight": "0",
+            },
+            {
+                "product_id": "__new__",
+                "create_product": True,
+                "new_name": "Cold Pressed Sesame Oil 1L",
+                "sell_price": "295.00",
+                "raw_description": "Cold Pressed Sesame Oil 1L",
+                "qty": "4",
+                "factor": "1",
+                "unit": "bottle",
+                "rate": "240.00",
+                "discount": "0",
+                "tax_pct": "0",
+                "freight": "0",
+            },
+        ],
+    }
+    ver = client.post(
+        f"/api/v1/businesses/{business_id}/documents/{doc_id}/verify",
+        json=verify_payload,
+    )
+    assert ver.status_code == 200
+
+    # Confirm catalog products, aliases, and dynamic inventory balances updated immediately
+    inv = client.get(f"/api/v1/businesses/{business_id}/workspace/inventory").json()
+    inv_by_name = {row["name"]: row for row in inv}
+    assert Decimal(inv_by_name["Organic Brown Rice 5kg"]["available"]) == Decimal("6")
+    assert Decimal(inv_by_name["Organic Brown Rice 5kg"]["reorder_point"]) == Decimal("5")
+    assert Decimal(inv_by_name["Cold Pressed Sesame Oil 1L"]["available"]) == Decimal("4")
+
+    with factory() as db:
+        assert db.query(Product).filter(Product.business_id == business_id, Product.sku == "OBR-5KG").count() == 1
+        assert db.query(Supplier).filter(Supplier.business_id == business_id, Supplier.gstin == "36AAACD5678E1Z2").count() == 1
+        assert db.query(Alias).filter(Alias.business_id == business_id, Alias.text == "Organic Brown Rice 5kg").count() == 1
+        d = db.get(Document, doc_id)
+        assert d.status == "verified"

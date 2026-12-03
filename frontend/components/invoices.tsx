@@ -470,8 +470,8 @@ export function ReviewInvoice() {
   return (
     <>
       <PageHeader
-        title={`Review ${doc.data.file_name || "Invoice"}`}
-        description="Verify extracted line items, prices and supplier matches before committing to inventory."
+        title={`Review ${doc.data.name || "Invoice"}`}
+        description="Verify extracted line items, auto-register any new products, and post directly to dynamic inventory."
         back="/purchasing/invoices"
       />
       <Panel title="Verification & Mapping" className="form-panel">
@@ -483,7 +483,8 @@ export function ReviewInvoice() {
           api={api}
           done={async (verified) => {
             await api(`${w.base}/documents/${id}/verify`, "POST", verified);
-            w.setNotice("Invoice verified and inventory updated.");
+            await Promise.all([prod.reload(), sup.reload()]);
+            w.setNotice("Invoice verified — catalog and dynamic inventory updated.");
             router.push("/purchasing/invoices");
           }}
         />

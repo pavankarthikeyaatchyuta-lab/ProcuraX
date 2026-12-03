@@ -174,16 +174,14 @@ export function DocumentUpload({
       <div className="info">
         <ShieldCheck size={20} />
         <span>
-          <strong>Direct GST e-invoice JSON extraction active.</strong>{" "}
-          {consent ? (
-            "OCR document processing consent is enabled for image and PDF bills."
-          ) : (
+          <strong>Offline AI OCR & GST e-invoice extraction active.</strong>{" "}
+          PDF bills, camera photos, and GST e-invoice JSON are processed locally on-device.
+          {!consent && (
             <>
-              OCR consent for PDF/scanned images is currently disabled.{" "}
+              {" "}
               <Link href="/administration/settings" style={{ textDecoration: "underline", color: "inherit", fontWeight: 600 }}>
-                Enable in Settings
-              </Link>{" "}
-              to process physical bills, or upload GST e-invoice JSON directly.
+                Settings
+              </Link>
             </>
           )}
         </span>
@@ -226,10 +224,26 @@ export function InvoiceReview({
         ? [...d.versions].reverse().find((v: Row) => v.verified)?.verified ||
           d.extracted
         : d.extracted || {},
+    matchedSupplierId =
+      e.supplier_id ||
+      suppliers.find(
+        (s) =>
+          (e.supplier_gstin && s.gstin === e.supplier_gstin) ||
+          (e.supplier_name && s.name?.toLowerCase() === e.supplier_name?.toLowerCase()),
+      )?.id ||
+      (e.supplier_name ? "__new__" : ""),
+    [supplierChoice, setSupplierChoice] = useState<string>(matchedSupplierId),
+    [newSupplierName, setNewSupplierName] = useState<string>(e.supplier_name || ""),
+    [newSupplierGstin, setNewSupplierGstin] = useState<string>(e.supplier_gstin || ""),
     [lines, setLines] = useState<Row[]>(
       e.lines?.length
         ? e.lines.map((l: Row) => ({
             ...l,
+            product_id: l.product_id || (l.raw_description ? "__new__" : ""),
+            new_name: l.new_name || l.raw_description || "",
+            new_sku: l.new_sku || "",
+            sell_price: l.sell_price ?? "",
+            reorder_level: l.reorder_level ?? "",
             factor: l.factor || 1,
             unit: l.unit || "unit",
             raw_description: l.raw_description || "",
@@ -239,7 +253,11 @@ export function InvoiceReview({
           }))
         : [
             {
-              product_id: "",
+              product_id: "__new__",
+              new_name: "",
+              new_sku: "",
+              sell_price: "",
+              reorder_level: "",
               raw_description: "",
               qty: 1,
               rate: 0,
@@ -254,7 +272,7 @@ export function InvoiceReview({
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [lineSuggestions, setLineSuggestions] = useState<Record<number, Row[]>>({});
-  const update = (i: number, key: string, value: string) =>
+  const update = (i: number, key: string, value: string | boolean) =>
     setLines(lines.map((l, n) => (n === i ? { ...l, [key]: value } : l)));
 
   // Calculate live reconciled totals
@@ -300,9 +318,23 @@ export function InvoiceReview({
           try {
             await done({
               ...values,
+              supplier_id: supplierChoice,
+              new_supplier_name: supplierChoice === "__new__" ? newSupplierName : "",
+              new_supplier_gstin: supplierChoice === "__new__" ? (newSupplierGstin || null) : null,
               version: d.version,
               lines: lines.map((l) => ({
-                product_id: l.product_id,
+                product_id: l.product_id || "",
+                create_product: l.product_id === "__new__" || !l.product_id,
+                new_sku: l.product_id === "__new__" ? (l.new_sku || "") : "",
+                new_name: l.product_id === "__new__" ? (l.new_name || l.raw_description || "") : "",
+                sell_price:
+                  l.product_id === "__new__" && l.sell_price !== "" && l.sell_price !== null
+                    ? l.sell_price
+                    : null,
+                reorder_level:
+                  l.product_id === "__new__" && l.reorder_level !== "" && l.reorder_level !== null
+                    ? l.reorder_level
+                    : null,
                 raw_description: l.raw_description,
                 qty: l.qty,
                 factor: l.factor || 1,
@@ -320,6 +352,14 @@ export function InvoiceReview({
           }
         }}
       >
+        {e.ocr_engine && (
+          <div style={{ marginBottom: "12px", display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+            <Badge tone="blue">OCR Engine: {e.ocr_engine}</Badge>
+            {lines.some((l) => l.product_id === "__new__") && (
+              <Badge tone="green">New products will be added to Catalog & Inventory</Badge>
+            )}
+          </div>
+        )}
         <div className="form-grid">
           <label>
             <span style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "4px" }}>
@@ -333,13 +373,13 @@ export function InvoiceReview({
             <select
               name="supplier_id"
               required
-              defaultValue={
-                e.supplier_id ||
-                suppliers.find((s) => s.gstin === e.supplier_gstin || s.name?.toLowerCase() === e.supplier_name?.toLowerCase())?.id ||
-                ""
-              }
+              value={supplierChoice}
+              onChange={(ev) => setSupplierChoice(ev.target.value)}
             >
               <option value="">Map supplier…</option>
+              <option value="__new__">
+                + Add new supplier{e.supplier_name ? `: ${e.supplier_name}` : ""}
+              </option>
               {suppliers.map((s) => (
                 <option value={s.id} key={s.id}>
                   {s.name}
@@ -347,6 +387,27 @@ export function InvoiceReview({
               ))}
             </select>
           </label>
+          {supplierChoice === "__new__" && (
+            <>
+              <label>
+                New supplier name *
+                <input
+                  value={newSupplierName}
+                  onChange={(ev) => setNewSupplierName(ev.target.value)}
+                  placeholder="Enter supplier name"
+                  required
+                />
+              </label>
+              <label>
+                Supplier GSTIN (optional)
+                <input
+                  value={newSupplierGstin}
+                  onChange={(ev) => setNewSupplierGstin(ev.target.value.toUpperCase())}
+                  placeholder="e.g. 27AAACM1234A1Z5"
+                />
+              </label>
+            </>
+          )}
           <label>
             Invoice number
             <input
@@ -409,9 +470,28 @@ export function InvoiceReview({
               <select
                 value={l.product_id || ""}
                 required
-                onChange={(e) => update(i, "product_id", e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setLines(
+                    lines.map((row, n) =>
+                      n === i
+                        ? {
+                            ...row,
+                            product_id: val,
+                            new_name:
+                              val === "__new__" && !row.new_name
+                                ? row.raw_description || ""
+                                : row.new_name,
+                          }
+                        : row,
+                    ),
+                  );
+                }}
               >
                 <option value="">Confirm product…</option>
+                <option value="__new__">
+                  + Add as new product to catalog & inventory
+                </option>
                 {products.map((p) => (
                   <option value={p.id} key={p.id}>
                     {[p.name, p.size, p.variant].filter(Boolean).join(" · ")}
@@ -419,6 +499,70 @@ export function InvoiceReview({
                 ))}
               </select>
             </label>
+            {l.product_id === "__new__" && (
+              <div
+                style={{
+                  margin: "8px 0 12px",
+                  padding: "12px",
+                  background: "#f0fdf4",
+                  border: "1px solid #bbf7d0",
+                  borderRadius: "8px",
+                }}
+              >
+                <div style={{ fontSize: "12px", fontWeight: 700, color: "#15803d", marginBottom: "8px" }}>
+                  New Product Registration & Dynamic Inventory Entry
+                </div>
+                <div className="form-grid">
+                  <label>
+                    Product name *
+                    <input
+                      value={l.new_name || l.raw_description || ""}
+                      onChange={(e) => update(i, "new_name", e.target.value)}
+                      placeholder="Catalog product name"
+                      required
+                    />
+                  </label>
+                  <label>
+                    SKU (optional)
+                    <input
+                      value={l.new_sku || ""}
+                      onChange={(e) => update(i, "new_sku", e.target.value)}
+                      placeholder="Auto-generated if blank"
+                    />
+                  </label>
+                  <label>
+                    Base unit
+                    <input
+                      value={l.unit || "unit"}
+                      onChange={(e) => update(i, "unit", e.target.value)}
+                      placeholder="packet / kg / L / unit"
+                    />
+                  </label>
+                  <label>
+                    Selling price (₹, optional)
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={l.sell_price ?? ""}
+                      onChange={(e) => update(i, "sell_price", e.target.value)}
+                      placeholder="Retail price per base unit"
+                    />
+                  </label>
+                  <label>
+                    Reorder level (optional)
+                    <input
+                      type="number"
+                      step="1"
+                      min="0"
+                      value={l.reorder_level ?? ""}
+                      onChange={(e) => update(i, "reorder_level", e.target.value)}
+                      placeholder="Minimum stock alert threshold"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
             <div style={{ margin: "6px 0 10px" }}>
               <button
                 type="button"

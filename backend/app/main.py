@@ -2,6 +2,7 @@ from .db import today
 import csv
 import io
 import os
+import re
 import json
 import secrets
 import hashlib
@@ -51,11 +52,21 @@ from .domain import (
 )
 from .security import hasher, encrypt, decrypt, current, access, owner
 from .imports import TEMPLATES, read_table, commit_import, einvoice, post_transaction
-from .integrations import REGIONS, SCOPES, Zoho, enqueue, run_job, scan_file
+from .integrations import (
+    REGIONS,
+    SCOPES,
+    Zoho,
+    enqueue,
+    run_job,
+    scan_file,
+    enrich_extraction_with_catalog,
+)
+from .offline_ocr import offline_ocr_enabled, offline_ocr_status
+from .operations import ensure_payables
 from .metrics import quality_metrics
 from .realtime import manager, RealtimeEvent
 
-app = FastAPI(title="Vyaya Procurement Intelligence", version="1.0.0")
+app = FastAPI(title="ProcuraX Procurement Intelligence", version="1.0.0")
 from .operations_api import router as operations_router
 
 app.include_router(operations_router)
@@ -124,7 +135,9 @@ def health(db=Depends(get_db)):
         "database": "connected",
         "queue": redis_status,
         "zoho_configured": bool(os.getenv("ZOHO_CLIENT_ID")),
-        "ocr_configured": bool(os.getenv("GOOGLE_DOCUMENT_AI_PROCESSOR")),
+        "ocr_configured": bool(os.getenv("GOOGLE_DOCUMENT_AI_PROCESSOR"))
+        or offline_ocr_enabled(),
+        "offline_ocr": offline_ocr_status(),
         "scanner_configured": bool(os.getenv("CLAMAV_HOST")),
     }
 
@@ -845,13 +858,18 @@ async def upload_document(
     if suffix == ".json":
         try:
             extracted = einvoice(json.loads(content))
+            extracted.setdefault("ocr_engine", "einvoice-json")
+            enrich_extraction_with_catalog(db, business_id, extracted)
         except Exception:
             raise HTTPException(422, "Invalid GST e-invoice JSON")
     else:
-        if not business.settings.get("ocr_consent"):
+        cloud_ocr = bool(os.getenv("GOOGLE_DOCUMENT_AI_PROCESSOR", "").strip())
+        if not business.settings.get("ocr_consent") and (
+            cloud_ocr or not offline_ocr_enabled()
+        ):
             raise HTTPException(
                 403,
-                "Enable EU OCR processing consent in Settings before uploading images or PDFs",
+                "Enable OCR processing consent in Settings before uploading images or PDFs",
             )
         if suffix == ".pdf":
             if not content.startswith(b"%PDF-"):
@@ -895,13 +913,55 @@ async def upload_document(
     )
 
 
+def _resolve_or_create_supplier(db, business_id: str, payload: Review, actor: str) -> str:
+    sid = (payload.supplier_id or "").strip()
+    if sid and sid != "__new__":
+        owned(db, Supplier, sid, business_id)
+        return sid
+    sup_name = (payload.new_supplier_name or "").strip()
+    if not sup_name:
+        raise HTTPException(422, "Select an existing supplier or provide a new supplier name")
+    gstin = (payload.new_supplier_gstin or "").strip().upper()
+    for cand in rows(db, Supplier, business_id):
+        if gstin and (cand.gstin or "").strip().upper() == gstin:
+            return cand.id
+        if cand.name.strip().lower() == sup_name.lower():
+            return cand.id
+    if gstin and not re.fullmatch(
+        r"[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][A-Z0-9]Z[A-Z0-9]", gstin
+    ):
+        raise HTTPException(422, "Invalid supplier GSTIN format")
+    sup = Supplier(
+        business_id=business_id,
+        name=sup_name,
+        gstin=gstin or None,
+    )
+    db.add(sup)
+    db.flush()
+    audit(
+        db,
+        business_id,
+        actor,
+        "supplier.created_from_invoice",
+        sup.id,
+        {"name": sup.name, "gstin": sup.gstin},
+    )
+    return sup.id
+
+
 @app.post(B + "/documents/{document_id}/verify")
 def verify_document(
-    business_id, document_id, payload: Review, user=Depends(access), db=Depends(get_db)
+    business_id,
+    document_id,
+    payload: Review,
+    background: BackgroundTasks,
+    user=Depends(access),
+    db=Depends(get_db),
 ):
     business = db.get(Business, business_id)
     d = owned(db, Document, document_id, business_id)
-    owned(db, Supplier, payload.supplier_id, business_id)
+    supplier_id = _resolve_or_create_supplier(db, business_id, payload, user.id)
+    payload.supplier_id = supplier_id
     if d.status == "verified":
         raise HTTPException(
             409, "Already verified; correct the recorded transaction explicitly"
@@ -940,12 +1000,13 @@ def verify_document(
         kind="purchase",
         invoice_no=payload.invoice_no,
         occurred=payload.date,
-        supplier_id=payload.supplier_id,
+        supplier_id=supplier_id,
         total=payload.total,
         lines=payload.lines,
         raw=payload.model_dump(mode="json"),
         actor=user.id,
     )
+    ensure_payables(db, business_id)
     d.transaction_id = tx.id
     d.versions = d.versions + [
         {
@@ -959,6 +1020,18 @@ def verify_document(
         db, business_id, user.id, "document.verified", d.id, {"transaction_id": tx.id}
     )
     db.commit()
+    background.add_task(
+        manager.broadcast,
+        business_id,
+        RealtimeEvent(
+            event_id=uid(),
+            type="STOCK_UPDATE",
+            business_id=business_id,
+            title="Invoice Verified & Inventory Updated",
+            message=f"Invoice {payload.invoice_no} posted ({len(payload.lines)} line items added to inventory).",
+            data={"document_id": d.id, "transaction_id": tx.id},
+        ),
+    )
     return {"transaction_id": tx.id}
 
 
@@ -989,7 +1062,8 @@ def correct_document(
             409,
             "This evidence links to Zoho. Correct the authoritative bill in Zoho and sync it.",
         )
-    owned(db, Supplier, payload.supplier_id, business_id)
+    supplier_id = _resolve_or_create_supplier(db, business_id, payload, user.id)
+    payload.supplier_id = supplier_id
     total = sum(
         (
             (l.qty * l.rate - l.discount) * (1 + l.tax_pct / 100) + l.freight

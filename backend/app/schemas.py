@@ -81,7 +81,7 @@ class QuoteInput(Input):
 
 
 class PurchaseLine(Input):
-    product_id: str
+    product_id: str = ""
     raw_description: str = ""
     qty: Decimal = Field(gt=0)
     factor: Decimal = Field(Decimal(1), gt=0)
@@ -90,11 +90,18 @@ class PurchaseLine(Input):
     discount: Decimal = Field(Decimal(0), ge=0)
     tax_pct: Decimal = Field(Decimal(0), ge=0, le=100)
     freight: Decimal = Field(Decimal(0), ge=0)
+    create_product: bool = False
+    new_sku: str = Field("", max_length=120)
+    new_name: str = Field("", max_length=200)
+    sell_price: Decimal | None = Field(None, ge=0)
+    reorder_level: Decimal | None = Field(None, ge=0)
 
 
 class Review(Input):
     version: int
-    supplier_id: str
+    supplier_id: str = ""
+    new_supplier_name: str = Field("", max_length=200)
+    new_supplier_gstin: str | None = Field(None, max_length=20)
     invoice_no: str = Field(min_length=1)
     date: DateValue
     total: Decimal = Field(gt=0)

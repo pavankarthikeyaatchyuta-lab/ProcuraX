@@ -11,9 +11,10 @@ from fastapi import HTTPException
 from sqlalchemy import select, delete, update
 from .db import SessionLocal, now
 from .models import *
-from .domain import dec, rows, owned, audit
+from .domain import dec, rows, owned, audit, matching
 from .schemas import PurchaseLine
 from .imports import post_transaction
+from .offline_ocr import run_offline_ocr
 from .security import decrypt
 
 REGIONS = {
@@ -585,6 +586,48 @@ def scan_file(content):
         return
 
 
+def enrich_extraction_with_catalog(db, business_id: str, extracted: dict) -> dict:
+    """Match extracted supplier and line items to existing catalog records or flag new items."""
+    if not isinstance(extracted, dict):
+        return extracted
+    gstin = (extracted.get("supplier_gstin") or "").strip().upper()
+    sup_name = (extracted.get("supplier_name") or "").strip().lower()
+    matched_supplier = None
+    for s in rows(db, Supplier, business_id):
+        if gstin and (s.gstin or "").strip().upper() == gstin:
+            matched_supplier = s
+            break
+        if sup_name and s.name.strip().lower() == sup_name:
+            matched_supplier = s
+            break
+    if matched_supplier:
+        extracted["supplier_id"] = matched_supplier.id
+
+    supplier_key = matched_supplier.id if matched_supplier else gstin
+    for line in extracted.get("lines") or []:
+        if not isinstance(line, dict):
+            continue
+        desc = (line.get("raw_description") or "").strip()
+        if line.get("product_id"):
+            line["is_new_product"] = False
+            continue
+        if desc:
+            matches = matching(db, business_id, desc, supplier_key)
+            top = matches[0] if matches else None
+            if top and (
+                top.get("method") in ("approved_alias", "exact")
+                or float(top.get("confidence", 0)) >= 0.85
+            ):
+                line["product_id"] = top["product_id"]
+                line["is_new_product"] = False
+                line["match_confidence"] = top.get("confidence", 1.0)
+                continue
+        line["product_id"] = ""
+        line["is_new_product"] = bool(desc)
+        line.setdefault("new_name", desc)
+    return extracted
+
+
 def extract_document(db, document):
     content = Path(document.path).read_bytes()
     scan_file(content)
@@ -628,93 +671,106 @@ def extract_document(db, document):
             extracted["invoice_no"] = extracted.get("invoice_id", "")
             extracted["date"] = extracted.get("invoice_date", "")
             extracted["total"] = extracted.get("total_amount", "")
+            enrich_extraction_with_catalog(db, document.business_id, extracted)
             publish_extraction(db, document, extracted)
             return
         except Exception:
             pass
 
-    # Intelligent real document parser with structured JSON/CSV support and local fallback
+    # 1. If content is JSON or structured e-invoice
     import json
     import re
     import time
     from datetime import datetime
 
-    # 1. If content is JSON or structured e-invoice
     try:
         data = json.loads(content.decode("utf-8"))
         from .imports import einvoice
 
         extracted = einvoice(data)
         if extracted.get("lines") or extracted.get("invoice_no"):
+            extracted.setdefault("ocr_engine", "einvoice-json")
+            enrich_extraction_with_catalog(db, document.business_id, extracted)
             publish_extraction(db, document, extracted)
             return
     except Exception:
         pass
 
-    # 2. If content is plaintext/CSV invoice table
-    try:
-        text_str = content.decode("utf-8", errors="ignore")
-        lines_raw = [l.strip() for l in text_str.splitlines() if l.strip()]
-        parsed_lines = []
-        for row in lines_raw:
-            parts = [p.strip() for p in (row.split(",") if "," in row else row.split("\t"))]
-            if len(parts) >= 3 and any(char.isdigit() for char in parts[1]):
-                try:
-                    qty = re.sub(r"[^\d.]", "", parts[1])
-                    rate = re.sub(r"[^\d.]", "", parts[2])
-                    if qty and rate and float(qty) > 0 and float(rate) > 0:
-                        parsed_lines.append(
-                            {
-                                "raw_description": parts[0],
-                                "qty": qty,
-                                "rate": rate,
-                                "unit": "NOS",
-                                "product_id": "",
-                                "discount": "0",
-                                "tax_pct": "5",
-                                "freight": "0",
-                                "confidence": 0.95,
-                            }
-                        )
-                except Exception:
-                    pass
-        if parsed_lines:
-            tot = sum(float(l["qty"]) * float(l["rate"]) * 1.05 for l in parsed_lines)
-            extracted = {
-                "invoice_no": f"INV-{int(time.time()) % 10000:04d}",
-                "date": datetime.now().strftime("%Y-%m-%d"),
-                "supplier_name": Path(document.name).stem.replace("_", " ").title(),
-                "supplier_gstin": "",
-                "total": f"{tot:.2f}",
-                "lines": parsed_lines,
-            }
-            publish_extraction(db, document, extracted)
-            return
-    except Exception:
-        pass
+    # 2. If content is plaintext/CSV invoice table (never decode binary images/PDFs as CSV)
+    if document.mime not in ("application/pdf",) and not document.mime.startswith("image/"):
+        try:
+            text_str = content.decode("utf-8")
+            lines_raw = [l.strip() for l in text_str.splitlines() if l.strip()]
+            parsed_lines = []
+            for row in lines_raw:
+                parts = [p.strip() for p in (row.split(",") if "," in row else row.split("\t"))]
+                if len(parts) >= 3 and any(char.isdigit() for char in parts[1]):
+                    try:
+                        qty = re.sub(r"[^\d.]", "", parts[1])
+                        rate = re.sub(r"[^\d.]", "", parts[2])
+                        if qty and rate and float(qty) > 0 and float(rate) > 0:
+                            parsed_lines.append(
+                                {
+                                    "raw_description": parts[0],
+                                    "qty": qty,
+                                    "rate": rate,
+                                    "unit": "NOS",
+                                    "product_id": "",
+                                    "discount": "0",
+                                    "tax_pct": "5",
+                                    "freight": "0",
+                                    "confidence": 0.95,
+                                }
+                            )
+                    except Exception:
+                        pass
+            if parsed_lines:
+                tot = sum(float(l["qty"]) * float(l["rate"]) * 1.05 for l in parsed_lines)
+                extracted = {
+                    "invoice_no": f"INV-{int(time.time()) % 10000:04d}",
+                    "date": datetime.now().strftime("%Y-%m-%d"),
+                    "supplier_name": Path(document.name).stem.replace("_", " ").title(),
+                    "supplier_gstin": "",
+                    "total": f"{tot:.2f}",
+                    "lines": parsed_lines,
+                    "ocr_engine": "csv-text",
+                }
+                enrich_extraction_with_catalog(db, document.business_id, extracted)
+                publish_extraction(db, document, extracted)
+                return
+        except Exception:
+            pass
 
-    # 3. For uploaded images / photos / handwritten bills when Document AI is not configured
+    # 3. Offline local OCR + local Ollama model (qwen3.5:4b / RapidOCR / PyMuPDF)
+    offline_result = run_offline_ocr(content, document.mime, document.name)
+    if offline_result:
+        enrich_extraction_with_catalog(db, document.business_id, offline_result)
+        publish_extraction(db, document, offline_result)
+        return
+
+    # 4. Empty review fallback when no text or line items could be recognized
     clean_title = Path(document.name).stem.replace("_", " ").replace("-", " ").strip().title()
     if clean_title.lower() in ("image", "file", "document", "upload", "blob"):
         clean_title = "Supplier Invoice"
 
     extracted = {
-        "invoice_no": f"INV-{int(time.time()) % 100000:05d}",
+        "invoice_no": "",
         "date": datetime.now().strftime("%Y-%m-%d"),
         "supplier_name": clean_title,
         "supplier_gstin": "",
         "total": "0.00",
+        "ocr_engine": "manual-entry",
         "lines": [
             {
-                "raw_description": clean_title,
+                "raw_description": "",
                 "qty": "1",
                 "rate": "0.00",
-                "unit": "UNIT",
+                "unit": "unit",
                 "product_id": "",
                 "discount": "0",
                 "tax_pct": "0",
                 "freight": "0",
-                "confidence": 0.8,
+                "confidence": 0.0,
             }
         ],
     }
