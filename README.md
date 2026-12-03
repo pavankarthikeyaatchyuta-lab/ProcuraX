@@ -1,4 +1,4 @@
-# ProcuraX
+# ProcuraX — Procurement & Retail Intelligence Platform
 
 ProcuraX is a procurement and inventory management web application built for retail grocery stores and small businesses. It brings supplier invoices, stock movements, demand forecasting, purchase planning, payables, and branch transfers into one workspace backed by a relational ledger.
 
@@ -8,8 +8,10 @@ Store owners often track supplier deliveries across paper bills, GST e-invoices,
 
 ProcuraX handles the core workflow in one workspace:
 
-### Invoice intake and verification
-Staff can upload PDF distributor bills, camera photos, or GST e-invoice JSON files (up to 10 MB). When Google Document AI is configured it extracts lines from scans; otherwise local parsing handles JSON and CSV tables and opens a side-by-side review screen. Operators match extracted items to catalog SKUs and verify arithmetic totals before any inventory or payable entry is posted.
+### Invoice intake, offline OCR, and dynamic inventory
+Staff can upload PDF distributor bills, camera photos, CSV/text slips, or GST e-invoice JSON files (up to 10 MB). Locally, `backend/app/offline_ocr.py` extracts printed and scanned bills on-device using `RapidOCR` (`rapidocr-onnxruntime`) and `PyMuPDF`, pairs the extracted lines with a local Ollama model (`qwen3.5:4b`), checks line-vs-invoice arithmetic totals, and falls back to `qwen3.5:4b` vision recognition when scans are handwritten or totals diverge (cloud Google Document AI remains optional when configured).
+
+During side-by-side verification, extracted items are matched automatically against the catalog and supplier aliases. If a bill contains an item or supplier that is not registered yet, operators can add the new product (with optional SKU, unit, retail selling price, and reorder threshold) or new supplier directly on the review screen; verifying the bill creates the catalog/alias records and posts purchase stock movements into live inventory at once.
 
 ### Double-entry stock ledger
 Opening balances, purchases, sales, returns, transfers, and physical count adjustments are stored as append-only movements instead of overwriting stock totals in place. Pack-to-unit conversions (for example, buying a 12-pack carton and selling single retail packets) apply automatically from the invoice line's unit factor.
@@ -26,6 +28,7 @@ Branches track their own budgets, manager approval limits, RFQs, goods receipts,
 ## Stack
 
 - **Backend:** Python 3.13, FastAPI, SQLAlchemy 2.0, Alembic, SQLite (default `backend/procurement.db`, configurable via `DATABASE_URL` for PostgreSQL), Argon2id password hashing, HTTP-only sessions with CSRF tokens, optional TOTP MFA.
+- **Offline OCR & integrations:** `rapidocr-onnxruntime`, `pymupdf` (`fitz`), Pillow, local Ollama HTTP API (`qwen3.5:4b` with vision escalation), optional Google Document AI & Zoho Books OAuth sync.
 - **Frontend:** Next.js 16 (App Router), React 19, TypeScript, custom CSS variables (`frontend/app/design.css`), Lucide icons.
 - **Testing & ops:** Pytest with FastAPI TestClient, TypeScript (`tsc --noEmit`), Playwright E2E smoke test, PowerShell backup/restore scripts, Docker Compose configuration.
 
@@ -42,20 +45,21 @@ CSP Project/
 │   │   ├── operations.py          # Transactional state transitions and branch rules
 │   │   ├── domain.py              # Stock ledger, forecasts, planner math, leaks, assistant queries
 │   │   ├── models.py              # SQLAlchemy tables and foreign-key relationships
-│   │   ├── integrations.py        # Zoho Books client, GST e-invoice parser, Document AI / ClamAV
-│   │   ├── imports.py             # CSV/XLSX preview, mapping, and atomic batch import
+│   │   ├── offline_ocr.py         # Local RapidOCR + PyMuPDF + Ollama (qwen3.5:4b) extraction pipeline
+│   │   ├── integrations.py        # Zoho Books client, catalog matching, Document AI / ClamAV / jobs
+│   │   ├── imports.py             # CSV/XLSX import, dynamic product creation & ledger posting
 │   │   ├── security.py            # Argon2id hashing, session/CSRF helpers, encryption, rate limit
 │   │   ├── realtime.py            # WebSocket connection manager
 │   │   ├── cli.py                 # CLI commands: init, seed, reset MFA, create user
 │   │   └── db.py, schemas.py, operations_schemas.py, branch_scope.py, metrics.py, scheduler.py
 │   ├── migrations/                # Alembic schema migrations
-│   └── tests/                     # Pytest suite (40 tests)
+│   └── tests/                     # Pytest suite (41 tests)
 ├── frontend/
 │   ├── app/
 │   │   ├── design.css             # Application styling and layout rules
 │   │   ├── login/page.tsx         # Sign-in screen
 │   │   └── (workspace)/           # Protected routes (overview, purchasing, inventory, intelligence, administration, notifications)
-│   ├── components/                # Page and form modules (shell, overview, procurement, inventory, invoices, finance, intelligence, platform-intelligence, catalog, administration, quick-actions, realtime-provider, workspace, ui)
+│   ├── components/                # Page and form modules (shell, overview, procurement, inventory, invoices, invoice-tools, finance, intelligence, platform-intelligence, catalog, administration, quick-actions, realtime-provider, workspace, ui)
 │   ├── lib/realtime.ts            # Reconnecting WebSocket client
 │   └── tests/operations.spec.ts   # Playwright end-to-end test
 ├── docs/                          # COVERAGE.md, OPERATIONS.md, VERIFICATION.md
@@ -65,7 +69,7 @@ CSP Project/
 
 ## Local setup
 
-Requirements: Python 3.11+, Node.js 18+, npm, and Git.
+Requirements: Python 3.11+, Node.js 18+, npm, Git, and Ollama (optional for offline LLM/vision parsing; falls back to RapidOCR text extraction if Ollama is stopped).
 
 ### 1. Start the backend API
 
@@ -77,15 +81,23 @@ python -m venv .venv
 pip install -r backend/requirements.txt
 
 Set-Location backend
-python -m app.cli init
-python -m app.cli seed
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+..\.venv\Scripts\python -m app.cli init
+..\.venv\Scripts\python -m app.cli seed
+..\.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-If you run Next.js against a different backend port, set `API_URL` before starting the frontend (defaults to `http://127.0.0.1:8000` in `frontend/next.config.ts`).
+Offline OCR settings in `.env`:
+
+```env
+OFFLINE_OCR_ENABLED=true
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OFFLINE_OCR_MODEL=qwen3.5:4b
+```
+
+If Ollama is not running as a background service, start it with `ollama serve`. If you run Next.js against a different backend port, set `API_URL` before starting the frontend (defaults to `http://127.0.0.1:8000` in `frontend/next.config.ts`).
 
 Useful endpoints once running:
-- Health check: `http://127.0.0.1:8000/health`
+- Health check (includes `offline_ocr` model and runtime status): `http://127.0.0.1:8000/health`
 - OpenAPI docs: `http://127.0.0.1:8000/docs`
 
 ### 2. Start the frontend
@@ -134,7 +146,7 @@ Quantities are rounded up to full supplier pack multiples, checked against stora
 Run automated checks locally with:
 
 ```powershell
-# Backend suite (40 tests)
+# Backend suite (41 tests)
 Set-Location backend
 ..\.venv\Scripts\python -m pytest tests -q
 
@@ -151,3 +163,11 @@ Quick HTTP health checks in PowerShell:
 ```
 
 External connector limits (unconfigured Zoho Books and Google Document AI keys, greedy budget optimizer bounds, and deployment hardening notes) are documented in [docs/COVERAGE.md](docs/COVERAGE.md) and [docs/OPERATIONS.md](docs/OPERATIONS.md).
+
+## Project team and context
+
+Developed as a B.Tech III Year Community Service Project in the Department of CSE (AI & ML), Ramachandra College of Engineering (Autonomous), Eluru (field engagement at Vatluru, Sri Ram Nagar, Andhra Pradesh – 534007).
+
+- **Team:** Atchyuta Pavan Karthikeya (`24ME1A4206`), Busireddy Mohan Narayana Reddy (`24ME1A4213`), Ganedi Chandrakanth (`24ME1A4218`), Maddula Hemanth (`24ME1A4232`)
+- **Faculty Guide & HoD:** Dr. B. Saradha | **Principal:** Dr. M. Muralidhara Rao
+- **Repository:** `https://github.com/pavankarthikeyaatchyuta-lab/ProcuraX`

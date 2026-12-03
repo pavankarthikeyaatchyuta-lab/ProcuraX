@@ -2,7 +2,7 @@
 
 ## Automated checks
 
-- **Backend tests (`pytest`):** All 40 tests in `backend/tests/` pass, covering tenant and role isolation, CSRF checks, session-bound MFA, double-entry inventory movements, pack/MOQ/budget/cover calculations, duplicate invoice detection, goods receipt and payables reconciliation, atomic CSV/XLSX imports, malicious upload rejection, sparse forecasting without future-data leakage, Zoho OAuth refresh/pagination mocks, and clean-slate resets (`POST /api/v1/businesses/{id}/reset-data`).
+- **Backend tests (`pytest`):** All 41 tests in `backend/tests/` pass, covering tenant and role isolation, CSRF checks, session-bound MFA, double-entry inventory movements, pack/MOQ/budget/cover calculations, duplicate invoice detection, offline OCR + dynamic new-product/supplier invoice verification, goods receipt and payables reconciliation, atomic CSV/XLSX imports, malicious upload rejection, sparse forecasting without future-data leakage, Zoho OAuth refresh/pagination mocks, and clean-slate resets (`POST /api/v1/businesses/{id}/reset-data`).
 - **Frontend checks:** `npm run typecheck` (`tsc --noEmit`) passes with zero TypeScript errors, and the Next.js production build configuration supports standalone Linux deployment.
 - **End-to-end Playwright suite:** `frontend/tests/operations.spec.ts` exercises login, purchase order approval and receiving, GST e-invoice JSON verification, payables payment posting, RFQ quoting and awarding, branch creation and inter-branch stock transfers, plus horizontal-overflow and console-error checks across routes.
 
