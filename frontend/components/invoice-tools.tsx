@@ -219,11 +219,12 @@ export function InvoiceReview({
   done: (v: Row) => Promise<unknown>;
 }) {
   const { branch } = useWorkspace();
+  const ocrMeta = d.extracted || {};
   const e =
       d.status === "verified"
         ? [...d.versions].reverse().find((v: Row) => v.verified)?.verified ||
-          d.extracted
-        : d.extracted || {},
+          ocrMeta
+        : ocrMeta,
     matchedSupplierId =
       e.supplier_id ||
       suppliers.find(
@@ -235,6 +236,11 @@ export function InvoiceReview({
     [supplierChoice, setSupplierChoice] = useState<string>(matchedSupplierId),
     [newSupplierName, setNewSupplierName] = useState<string>(e.supplier_name || ""),
     [newSupplierGstin, setNewSupplierGstin] = useState<string>(e.supplier_gstin || ""),
+    [invoiceDate, setInvoiceDate] = useState<string>(e.date || ""),
+    [invoiceTotal, setInvoiceTotal] = useState<string>(
+      e.total !== null && e.total !== undefined && e.total !== "" ? String(e.total) : "",
+    ),
+    [showRawOcr, setShowRawOcr] = useState(false),
     [lines, setLines] = useState<Row[]>(
       e.lines?.length
         ? e.lines.map((l: Row) => ({
@@ -275,7 +281,7 @@ export function InvoiceReview({
   const update = (i: number, key: string, value: string | boolean) =>
     setLines(lines.map((l, n) => (n === i ? { ...l, [key]: value } : l)));
 
-  // Calculate live reconciled totals
+  // Calculate live reconciled totals across explicit states: VERIFIED / MISMATCH / INCOMPLETE
   const calculatedGrandTotal = lines.reduce((sum, l) => {
     const qty = Number(l.qty) || 0;
     const rate = Number(l.rate) || 0;
@@ -286,8 +292,26 @@ export function InvoiceReview({
     const taxAmount = (baseAmount * taxPct) / 100;
     return sum + baseAmount + taxAmount + freight;
   }, 0);
-  const extractedTotal = Number(e.total) || 0;
-  const isReconciled = extractedTotal > 0 && Math.abs(calculatedGrandTotal - extractedTotal) < 1.0;
+  const parsedInvoiceTotal =
+    invoiceTotal.trim() === "" ? null : Number(invoiceTotal);
+  const hasValidStatedTotal =
+    parsedInvoiceTotal !== null &&
+    Number.isFinite(parsedInvoiceTotal) &&
+    parsedInvoiceTotal > 0;
+  const totalDifference = hasValidStatedTotal
+    ? Math.abs(calculatedGrandTotal - parsedInvoiceTotal)
+    : null;
+  const liveReconStatus: "VERIFIED" | "MISMATCH" | "INCOMPLETE" =
+    !hasValidStatedTotal || lines.length === 0
+      ? "INCOMPLETE"
+      : totalDifference !== null && totalDifference <= 0.02
+        ? "VERIFIED"
+        : "MISMATCH";
+  const initialReconStatus: string = e.reconciliation?.status || liveReconStatus;
+  const skippedPages: number[] = Array.isArray(e.skipped_pages) ? e.skipped_pages : [];
+  const failedPages: Array<{ page?: number; error?: string }> = Array.isArray(e.failed_pages) ? e.failed_pages : [];
+  const missingDateReview = !invoiceDate || Boolean(e.date_requires_review && invoiceDate === (e.date || ""));
+  const missingTotalReview = !hasValidStatedTotal || initialReconStatus === "INCOMPLETE";
 
   return (
     <div className="review-layout">
@@ -352,12 +376,77 @@ export function InvoiceReview({
           }
         }}
       >
-        {e.ocr_engine && (
+        {(ocrMeta.ocr_engine || ocrMeta.processing_mode || ocrMeta.selected_model || Number(ocrMeta.page_count || 0) > 1) && (
           <div style={{ marginBottom: "12px", display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-            <Badge tone="blue">OCR Engine: {e.ocr_engine}</Badge>
+            {ocrMeta.ocr_engine && <Badge tone="blue">OCR Engine: {ocrMeta.ocr_engine}</Badge>}
+            {ocrMeta.processing_mode && <Badge tone="blue">Mode: {ocrMeta.processing_mode}</Badge>}
+            {ocrMeta.selected_model && <Badge tone="blue">Vision Model: {ocrMeta.selected_model}</Badge>}
+            {Number(ocrMeta.page_count || 0) > 1 && (
+              <Badge tone="blue">
+                {ocrMeta.processed_pages ?? ocrMeta.page_count}/{ocrMeta.page_count} pages processed
+              </Badge>
+            )}
+            <Badge
+              tone={
+                liveReconStatus === "VERIFIED"
+                  ? "green"
+                  : liveReconStatus === "MISMATCH"
+                    ? "amber"
+                    : "amber"
+              }
+            >
+              Reconciliation: {liveReconStatus}
+            </Badge>
             {lines.some((l) => l.product_id === "__new__") && (
               <Badge tone="green">New products will be added to Catalog & Inventory</Badge>
             )}
+          </div>
+        )}
+        {(skippedPages.length > 0 || failedPages.length > 0 || e.truncated_reason) && (
+          <div
+            role="alert"
+            style={{
+              marginBottom: "12px",
+              padding: "10px 14px",
+              background: "#fef2f2",
+              border: "1px solid #fecaca",
+              borderRadius: "8px",
+              fontSize: "12.5px",
+              color: "#991b1b",
+            }}
+          >
+            <strong>Page Processing Notice:</strong>{" "}
+            {e.truncated_reason && <span>{e.truncated_reason} </span>}
+            {skippedPages.length > 0 && (
+              <span>Skipped pages: {skippedPages.join(", ")}. </span>
+            )}
+            {failedPages.length > 0 && (
+              <span>
+                Failed pages:{" "}
+                {failedPages
+                  .map((fp) => `Page ${fp.page ?? "?"} (${fp.error || "unreadable"})`)
+                  .join("; ")}
+                .
+              </span>
+            )}
+          </div>
+        )}
+        {(missingDateReview || missingTotalReview || e.requires_manual_review) && (
+          <div
+            style={{
+              marginBottom: "12px",
+              padding: "10px 14px",
+              background: "#fffbeb",
+              border: "1px solid #fde68a",
+              borderRadius: "8px",
+              fontSize: "12.5px",
+              color: "#92400e",
+            }}
+          >
+            <strong>Manual Verification Required:</strong>{" "}
+            {!invoiceDate && "Invoice date was not reliably extracted and must be entered. "}
+            {!hasValidStatedTotal && "Grand total is missing or zero and must be confirmed. "}
+            {initialReconStatus === "MISMATCH" && "Extracted totals do not reconcile with line arithmetic."}
           </div>
         )}
         <div className="form-grid">
@@ -417,21 +506,37 @@ export function InvoiceReview({
             />
           </label>
           <label>
-            Invoice date
+            <span style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
+              <span>Invoice date</span>
+              {missingDateReview && (
+                <span style={{ fontSize: "11px", color: "#b45309", background: "#fef3c7", padding: "1px 7px", borderRadius: "9999px", fontWeight: 600 }}>
+                  Manual verify
+                </span>
+              )}
+            </span>
             <input
               name="date"
               type="date"
-              defaultValue={e.date || today()}
+              value={invoiceDate}
+              onChange={(ev) => setInvoiceDate(ev.target.value)}
               required
             />
           </label>
           <label>
-            Invoice grand total (₹)
+            <span style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
+              <span>Invoice grand total (₹)</span>
+              {missingTotalReview && (
+                <span style={{ fontSize: "11px", color: "#b45309", background: "#fef3c7", padding: "1px 7px", borderRadius: "9999px", fontWeight: 600 }}>
+                  {initialReconStatus}
+                </span>
+              )}
+            </span>
             <input
               name="total"
               type="number"
               step=".01"
-              defaultValue={e.total || ""}
+              value={invoiceTotal}
+              onChange={(ev) => setInvoiceTotal(ev.target.value)}
               required
             />
           </label>
@@ -444,6 +549,7 @@ export function InvoiceReview({
           <div className="review-line" key={i}>
             <div className="line-heading">
               <strong>Line {i + 1}</strong>
+              {l.page != null && <Badge tone="blue">Page {l.page}</Badge>}
               <Badge tone={l.confidence >= 0.9 ? "green" : "amber"}>
                 {l.confidence != null
                   ? `${Math.round(l.confidence * 100)}% parser confidence`
@@ -663,8 +769,19 @@ export function InvoiceReview({
           style={{
             margin: "18px 0 10px",
             padding: "14px 18px",
-            background: isReconciled ? "#f0fdf4" : "#fefce8",
-            border: `1px solid ${isReconciled ? "#bbf7d0" : "#fef08a"}`,
+            background:
+              liveReconStatus === "VERIFIED"
+                ? "#f0fdf4"
+                : liveReconStatus === "MISMATCH"
+                  ? "#fef2f2"
+                  : "#fefce8",
+            border: `1px solid ${
+              liveReconStatus === "VERIFIED"
+                ? "#bbf7d0"
+                : liveReconStatus === "MISMATCH"
+                  ? "#fecaca"
+                  : "#fef08a"
+            }`,
             borderRadius: "10px",
             display: "flex",
             justifyContent: "space-between",
@@ -674,26 +791,99 @@ export function InvoiceReview({
           }}
         >
           <div>
-            <div style={{ fontSize: "11px", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em", color: isReconciled ? "#15803d" : "#a16207" }}>
-              {isReconciled ? "✓ Arithmetic Reconciled" : "Arithmetic Check"}
+            <div
+              style={{
+                fontSize: "11px",
+                fontWeight: 700,
+                textTransform: "uppercase",
+                letterSpacing: "0.04em",
+                color:
+                  liveReconStatus === "VERIFIED"
+                    ? "#15803d"
+                    : liveReconStatus === "MISMATCH"
+                      ? "#b91c1c"
+                      : "#a16207",
+              }}
+            >
+              Reconciliation Status: {liveReconStatus}
             </div>
             <div style={{ fontSize: "13px", color: "#334155", marginTop: "2px" }}>
-              Lines Total: <strong>₹{calculatedGrandTotal.toFixed(2)}</strong>
-              {extractedTotal > 0 && (
+              Calculated Lines Total: <strong>₹{calculatedGrandTotal.toFixed(2)}</strong>
+              {hasValidStatedTotal ? (
                 <span style={{ marginLeft: "12px", color: "#64748b" }}>
-                  Invoice Stated Total: <strong>₹{extractedTotal.toFixed(2)}</strong>
+                  Invoice Stated Total: <strong>₹{parsedInvoiceTotal!.toFixed(2)}</strong>
+                </span>
+              ) : (
+                <span style={{ marginLeft: "12px", color: "#b45309" }}>
+                  Invoice Stated Total: <strong>Missing / Requires Entry</strong>
                 </span>
               )}
             </div>
           </div>
-          <div style={{ fontSize: "12px", fontWeight: 600, color: isReconciled ? "#15803d" : "#ca8a04" }}>
-            {isReconciled
-              ? "Totals match source document perfectly"
-              : extractedTotal > 0
-                ? `Difference: ₹${Math.abs(calculatedGrandTotal - extractedTotal).toFixed(2)}`
-                : "Checking line items..."}
+          <div
+            style={{
+              fontSize: "12px",
+              fontWeight: 600,
+              color:
+                liveReconStatus === "VERIFIED"
+                  ? "#15803d"
+                  : liveReconStatus === "MISMATCH"
+                    ? "#b91c1c"
+                    : "#a16207",
+            }}
+          >
+            {liveReconStatus === "VERIFIED"
+              ? "Totals match source document within ₹0.02 tolerance"
+              : liveReconStatus === "MISMATCH" && totalDifference !== null
+                ? `Mismatch: ₹${totalDifference.toFixed(2)} difference`
+                : "Incomplete: enter grand total & confirm lines"}
           </div>
         </div>
+
+        {(ocrMeta.raw_ocr_text || ocrMeta.ai_structured) && (
+          <div style={{ margin: "12px 0 14px", border: "1px solid #e2e8f0", borderRadius: "8px", overflow: "hidden" }}>
+            <button
+              type="button"
+              onClick={() => setShowRawOcr((v) => !v)}
+              style={{
+                width: "100%",
+                textAlign: "left",
+                padding: "10px 14px",
+                background: "#f8fafc",
+                border: "none",
+                fontSize: "12.5px",
+                fontWeight: 600,
+                color: "#334155",
+                cursor: "pointer",
+                display: "flex",
+                justifyContent: "space-between",
+              }}
+            >
+              <span>Original OCR Output vs AI Structured Comparison</span>
+              <span>{showRawOcr ? "Hide" : "Show"}</span>
+            </button>
+            {showRawOcr && (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px", padding: "12px", background: "#ffffff" }}>
+                <div>
+                  <div style={{ fontSize: "11px", fontWeight: 700, color: "#475569", marginBottom: "6px" }}>
+                    RAW OCR TEXT (UNMODIFIED)
+                  </div>
+                  <pre style={{ margin: 0, maxHeight: "220px", overflow: "auto", fontSize: "11.5px", background: "#f8fafc", padding: "8px", borderRadius: "6px", whiteSpace: "pre-wrap" }}>
+                    {ocrMeta.raw_ocr_text || "(No raw OCR text captured for this format)"}
+                  </pre>
+                </div>
+                <div>
+                  <div style={{ fontSize: "11px", fontWeight: 700, color: "#475569", marginBottom: "6px" }}>
+                    AI / PARSER STRUCTURED OUTPUT
+                  </div>
+                  <pre style={{ margin: 0, maxHeight: "220px", overflow: "auto", fontSize: "11.5px", background: "#f8fafc", padding: "8px", borderRadius: "6px", whiteSpace: "pre-wrap" }}>
+                    {JSON.stringify(ocrMeta.ai_structured || { supplier_name: ocrMeta.supplier_name, invoice_no: ocrMeta.invoice_no, date: ocrMeta.date, total: ocrMeta.total, lines: ocrMeta.lines }, null, 2)}
+                  </pre>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {error && (
           <div className="error" role="alert">

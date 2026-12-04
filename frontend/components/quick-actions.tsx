@@ -47,12 +47,17 @@ export function QuickActionsBar() {
     }
     setSubmitting(true);
     try {
+      const idemKey =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `sale-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       await w.api(`/businesses/${w.business}/sales/quick-record`, "POST", {
         product_name: saleForm.product_name,
         qty: Number(saleForm.qty),
         unit_price: Number(saleForm.unit_price),
         payment_mode: saleForm.payment_mode,
         customer_notes: saleForm.customer_notes,
+        idempotency_key: idemKey,
       });
       w.setNotice(`Recorded sale: ${saleForm.qty}x ${saleForm.product_name} in real-time.`);
       setSaleModalOpen(false);

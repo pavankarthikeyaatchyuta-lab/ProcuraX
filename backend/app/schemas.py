@@ -29,6 +29,7 @@ class Settings(Input):
     retention_days: int = Field(365, ge=1, le=3650)
     ocr_consent: bool = False
     minimum_reliability: float | None = Field(None, ge=0, le=1)
+    purchasing_budget: Decimal | None = Field(None, ge=0)
     store_name: str | None = Field(None, max_length=200)
     business_type: str = "General Retail"
     gstin: str = ""
@@ -302,3 +303,4 @@ class QuickSaleInput(Input):
     unit_price: Decimal = Field(..., gt=0)
     payment_mode: str = "cash"
     customer_notes: str = ""
+    idempotency_key: str | None = Field(None, max_length=120)

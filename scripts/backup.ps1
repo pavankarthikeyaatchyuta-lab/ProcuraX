@@ -8,7 +8,7 @@ New-Item -ItemType Directory -Force -Path $resolved | Out-Null
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $dumpName = "database-$stamp.dump"
 $documentName = "documents-$stamp.tar.gz"
-$backupContainer = 'vyaya-backup-' + $stamp
+$backupContainer = 'procurax-backup-' + $stamp
 $running = @(docker compose ps --services --status running)
 $writers = @('web','api','worker','scheduler') | Where-Object { $running -contains $_ }
 try {

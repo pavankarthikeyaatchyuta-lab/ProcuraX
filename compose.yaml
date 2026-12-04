@@ -1,4 +1,4 @@
-name: vyaya
+name: procurax
 services:
   db:
     image: postgres:17-bookworm

@@ -282,6 +282,7 @@ def scorecards(db, bid):
     for supplier in rows(db, Supplier, bid):
         receipts = [r for r in rows(db, Receipt, bid) if r.supplier_id == supplier.id]
         n = len(receipts)
+        ordered_total = sum((r.ordered_qty for r in receipts), ZERO)
         result.append(
             plain(supplier)
             | {
@@ -293,10 +294,9 @@ def scorecards(db, bid):
                 if n
                 else None,
                 "fulfillment_rate": float(
-                    sum((r.received_qty for r in receipts), ZERO)
-                    / sum((r.ordered_qty for r in receipts), ZERO)
+                    sum((r.received_qty for r in receipts), ZERO) / ordered_total
                 )
-                if n
+                if n and ordered_total > ZERO
                 else None,
                 "evidence": "observed" if n >= 3 else "insufficient evidence",
             }
@@ -839,25 +839,29 @@ def profit_leak_analysis(db, business):
     day_56_ago = today() - timedelta(days=56)
 
     for p in products:
-        daily_dem = dec(forecast_map.get(p.id, {}).get("daily_demand") or D("1.0"))
-        if daily_dem <= ZERO:
-            daily_dem = D("1.0")
+        raw_dem = forecast_map.get(p.id, {}).get("daily_demand")
+        daily_dem = dec(raw_dem) if raw_dem is not None else None
+        if daily_dem is not None and daily_dem <= ZERO:
+            daily_dem = None
 
-        # Purchase history sorted by date
+        # Purchase history sorted chronologically (date, transaction id tie-breaker)
         p_lines = sorted(
             [l for l in all_lines if l.product_id == p.id and l.transaction_id in txs],
-            key=lambda l: txs[l.transaction_id].date,
+            key=lambda l: (txs[l.transaction_id].date, txs[l.transaction_id].id),
         )
 
-        latest_cost = p_lines[-1].unit_cost if p_lines else ZERO
-        latest_supplier_id = txs[p_lines[-1].transaction_id].supplier_id if p_lines else None
+        latest_line = p_lines[-1] if p_lines else None
+        latest_cost = latest_line.unit_cost if latest_line else ZERO
+        latest_tx = txs[latest_line.transaction_id] if latest_line else None
+        latest_supplier_id = latest_tx.supplier_id if latest_tx else None
         latest_supplier_name = suppliers.get(latest_supplier_id).name if latest_supplier_id in suppliers else "Unknown"
 
         # Check 1: Selling below verified purchase cost (Negative Margin Leak)
         if latest_cost > ZERO and p.sell_price > ZERO and p.sell_price < latest_cost:
             per_unit_loss = latest_cost - p.sell_price
-            est_monthly = per_unit_loss * daily_dem * D("30")
-            total_leak_rupees += est_monthly
+            est_monthly = (per_unit_loss * daily_dem * D("30")) if daily_dem is not None else None
+            if est_monthly is not None:
+                total_leak_rupees += est_monthly
             negative_margin_count += 1
             leaks.append({
                 "product_id": p.id,
@@ -869,23 +873,35 @@ def profit_leak_analysis(db, business):
                 "unit_cost": str(latest_cost),
                 "sell_price": str(p.sell_price),
                 "margin_pct": str(round(((p.sell_price - latest_cost) / p.sell_price) * 100, 1)),
-                "estimated_monthly_loss": str(round(est_monthly, 2)),
-                "explanation": f"Item sells at ₹{p.sell_price:.2f}, but the latest verified purchase cost is ₹{latest_cost:.2f} from {latest_supplier_name}. Every unit sold loses ₹{per_unit_loss:.2f}.",
+                "estimated_monthly_loss": str(round(est_monthly, 2)) if est_monthly is not None else None,
+                "impact_basis": "sales_velocity" if est_monthly is not None else "per_unit_insufficient_sales_history",
+                "evidence_detail": {
+                    "invoice_no": latest_tx.invoice_no if latest_tx else "",
+                    "invoice_date": str(latest_tx.date) if latest_tx else None,
+                    "supplier_name": latest_supplier_name,
+                    "per_unit_impact": str(round(per_unit_loss, 2)),
+                },
+                "explanation": (
+                    f"Item sells at ₹{p.sell_price:.2f}, below verified purchase cost ₹{latest_cost:.2f} "
+                    f"(Invoice #{latest_tx.invoice_no if latest_tx else 'N/A'} from {latest_supplier_name}). Losing ₹{per_unit_loss:.2f}/unit."
+                ),
                 "remedy": f"Raise selling price to at least ₹{latest_cost * D('1.15'):.2f} (15% margin) or negotiate purchase cost down."
             })
 
-        # Check 2: Unpassed Supplier Price Increase (Margin Squeeze)
+        # Check 2: Unpassed Supplier Price Increase (requires sequential purchase history)
         if len(p_lines) >= 2:
-            prev_cost = p_lines[-2].unit_cost
+            prev_line = p_lines[-2]
+            prev_tx = txs[prev_line.transaction_id]
+            prev_cost = prev_line.unit_cost
             if latest_cost > prev_cost and prev_cost > ZERO:
                 cost_increase = latest_cost - prev_cost
                 cost_pct = (cost_increase / prev_cost) * 100
-                # Did sell price increase proportionally?
                 if p.sell_price > ZERO and cost_increase >= D("0.5"):
                     current_margin = ((p.sell_price - latest_cost) / p.sell_price) * 100
                     prev_margin = ((p.sell_price - prev_cost) / p.sell_price) * 100
-                    est_monthly = cost_increase * daily_dem * D("30")
-                    total_leak_rupees += est_monthly
+                    est_monthly = (cost_increase * daily_dem * D("30")) if daily_dem is not None else None
+                    if est_monthly is not None:
+                        total_leak_rupees += est_monthly
                     leaks.append({
                         "product_id": p.id,
                         "name": p.name,
@@ -897,21 +913,43 @@ def profit_leak_analysis(db, business):
                         "prev_cost": str(prev_cost),
                         "sell_price": str(p.sell_price),
                         "margin_pct": str(round(current_margin, 1)),
-                        "estimated_monthly_loss": str(round(est_monthly, 2)),
-                        "explanation": f"Purchase cost increased from ₹{prev_cost:.2f} to ₹{latest_cost:.2f} (+₹{cost_increase:.2f}), but retail price stayed at ₹{p.sell_price:.2f}. Margin compressed from {prev_margin:.1f}% to {current_margin:.1f}%.",
-                        "remedy": f"Adjust retail price to ₹{(p.sell_price + cost_increase):.2f} to recover ₹{est_monthly:.2f}/month."
+                        "estimated_monthly_loss": str(round(est_monthly, 2)) if est_monthly is not None else None,
+                        "impact_basis": "sales_velocity" if est_monthly is not None else "per_unit_insufficient_sales_history",
+                        "evidence_detail": {
+                            "prev_invoice_no": prev_tx.invoice_no,
+                            "prev_invoice_date": str(prev_tx.date),
+                            "latest_invoice_no": latest_tx.invoice_no if latest_tx else "",
+                            "latest_invoice_date": str(latest_tx.date) if latest_tx else None,
+                            "supplier_name": latest_supplier_name,
+                            "per_unit_impact": str(round(cost_increase, 2)),
+                        },
+                        "explanation": (
+                            f"Cost rose from ₹{prev_cost:.2f} (Invoice #{prev_tx.invoice_no} on {prev_tx.date}) "
+                            f"to ₹{latest_cost:.2f} (Invoice #{latest_tx.invoice_no if latest_tx else ''} on {latest_tx.date if latest_tx else ''}), "
+                            f"while retail stayed at ₹{p.sell_price:.2f}. Margin compressed {prev_margin:.1f}% -> {current_margin:.1f}%."
+                        ),
+                        "remedy": (
+                            f"Adjust retail price to ₹{(p.sell_price + cost_increase):.2f} to recover ₹{est_monthly:.2f}/month."
+                            if est_monthly is not None
+                            else f"Adjust retail price to ₹{(p.sell_price + cost_increase):.2f} (+₹{cost_increase:.2f}/unit)."
+                        ),
                     })
 
-        # Check 3: Multi-Supplier Price Discrepancy
+        # Check 3: Multi-Supplier Price Discrepancy (normalized net + tax + freight cost)
         prod_quotes = quotes_by_prod.get(p.id, [])
         if len(prod_quotes) >= 2:
-            sorted_quotes = sorted(prod_quotes, key=lambda q: q.unit_cost)
-            cheapest = sorted_quotes[0]
-            costliest = sorted_quotes[-1]
-            diff = costliest.unit_cost - cheapest.unit_cost
-            if diff > ZERO and (diff / cheapest.unit_cost) >= D("0.08"):  # >= 8% divergence
-                est_monthly = diff * daily_dem * D("30")
-                total_leak_rupees += est_monthly
+            recoverable = (business.settings or {}).get("recoverable_gst", True)
+            scored_quotes = sorted(
+                ((costs(q, q.moq, recoverable)[0], q) for q in prod_quotes),
+                key=lambda x: x[0],
+            )
+            cheapest_eff, cheapest = scored_quotes[0]
+            costliest_eff, costliest = scored_quotes[-1]
+            diff = costliest_eff - cheapest_eff
+            if cheapest_eff > ZERO and diff > ZERO and (diff / cheapest_eff) >= D("0.08"):
+                est_monthly = (diff * daily_dem * D("30")) if daily_dem is not None else None
+                if est_monthly is not None:
+                    total_leak_rupees += est_monthly
                 cheapest_supp = suppliers.get(cheapest.supplier_id)
                 costliest_supp = suppliers.get(costliest.supplier_id)
                 leaks.append({
@@ -920,13 +958,14 @@ def profit_leak_analysis(db, business):
                     "sku": p.sku,
                     "category": "supplier_variance",
                     "severity": "medium",
-                    "title": f"Supplier price variance ({round((diff / cheapest.unit_cost) * 100, 1)}% diff): {p.name}",
-                    "unit_cost": str(costliest.unit_cost),
-                    "cheapest_cost": str(cheapest.unit_cost),
+                    "title": f"Supplier price variance ({round((diff / cheapest_eff) * 100, 1)}% diff): {p.name}",
+                    "unit_cost": str(round(costliest_eff, 4)),
+                    "cheapest_cost": str(round(cheapest_eff, 4)),
                     "sell_price": str(p.sell_price),
-                    "estimated_monthly_loss": str(round(est_monthly, 2)),
-                    "explanation": f"{cheapest_supp.name if cheapest_supp else 'Alternative'} offers ₹{cheapest.unit_cost:.2f} vs {costliest_supp.name if costliest_supp else 'Current'} at ₹{costliest.unit_cost:.2f} (saving ₹{diff:.2f}/unit).",
-                    "remedy": f"Direct reorders to {cheapest_supp.name if cheapest_supp else 'the cheaper supplier'} to capture ₹{est_monthly:.2f}/month."
+                    "estimated_monthly_loss": str(round(est_monthly, 2)) if est_monthly is not None else None,
+                    "impact_basis": "sales_velocity" if est_monthly is not None else "per_unit_insufficient_sales_history",
+                    "explanation": f"Normalized base-unit cost (incl. freight/MOQ) is ₹{cheapest_eff:.2f} at {cheapest_supp.name if cheapest_supp else 'Alternative'} vs ₹{costliest_eff:.2f} at {costliest_supp.name if costliest_supp else 'Current'} (diff ₹{diff:.2f}/unit).",
+                    "remedy": f"Direct reorders to {cheapest_supp.name if cheapest_supp else 'the lower-cost supplier'}."
                 })
 
         # Check 4: Sales Discount Erosion
@@ -947,8 +986,13 @@ def profit_leak_analysis(db, business):
             eff_prior, marg_prior, disc_prior = gross_discount_margin(prior_sales)
 
             if marg_prior > marg_recent + D("4.0") and latest_cost > ZERO:
-                margin_drop_diff = (marg_prior - marg_recent) / D("100") * (eff_recent * daily_dem * D("30"))
-                total_leak_rupees += margin_drop_diff
+                margin_drop_diff = (
+                    ((marg_prior - marg_recent) / D("100") * (eff_recent * daily_dem * D("30")))
+                    if daily_dem is not None
+                    else None
+                )
+                if margin_drop_diff is not None:
+                    total_leak_rupees += margin_drop_diff
                 leaks.append({
                     "product_id": p.id,
                     "name": p.name,
@@ -960,7 +1004,8 @@ def profit_leak_analysis(db, business):
                     "sell_price": str(p.sell_price),
                     "margin_pct": str(round(marg_recent, 1)),
                     "prev_margin_pct": str(round(marg_prior, 1)),
-                    "estimated_monthly_loss": str(round(margin_drop_diff, 2)),
+                    "estimated_monthly_loss": str(round(margin_drop_diff, 2)) if margin_drop_diff is not None else None,
+                    "impact_basis": "sales_velocity" if margin_drop_diff is not None else "per_unit_insufficient_sales_history",
                     "explanation": f"Realized gross margin declined from {marg_prior:.1f}% to {marg_recent:.1f}% due to discounts and unrecovered cost shifts.",
                     "remedy": "Cap promotional discounts or renegotiate supplier volume rebates."
                 })
@@ -969,13 +1014,14 @@ def profit_leak_analysis(db, business):
 
     return {
         "total_monthly_leakage_rupees": str(round(total_leak_rupees, 2)),
+        "realized_savings_rupees": None,
         "affected_products_count": len({l["product_id"] for l in leaks}),
         "critical_negative_margin_count": negative_margin_count,
         "total_purchases": len(txs),
         "total_products": len(products),
         "has_history": len(txs) >= 2,
         "history_status": "sufficient" if len(txs) >= 2 else ("insufficient" if len(txs) > 0 else "no_purchases"),
-        "distinction_note": "Gross margin and purchase-cost analysis only. Overhead, store electricity, taxes, and operational expenses are not subtracted.",
+        "distinction_note": "Estimated forward monthly gross-margin risk from verified purchase invoices and sales velocity (not realized cash loss or realized savings). Overhead expenses are excluded.",
         "leaks": leaks,
     }
 
@@ -1144,6 +1190,74 @@ def local_demand_analysis(db, business):
     }
 
 
+def resolve_purchasing_budget(db, business, override_budget=None, branch_id=None):
+    """Canonical budget resolver shared by Planner, Decision Engine, and AI Assistant."""
+    branches = rows(db, Branch, business.id)
+    branch_budgets = [
+        {
+            "id": br.id,
+            "code": br.code,
+            "name": br.name,
+            "budget": str(br.budget),
+            "committed": str(br.committed),
+        }
+        for br in branches
+    ]
+    raw_store = (business.settings or {}).get("purchasing_budget")
+    store_budget = dec(raw_store) if raw_store is not None and str(raw_store).strip() != "" else None
+
+    if override_budget is not None and str(override_budget).strip() != "":
+        val = dec(override_budget)
+        if val < ZERO:
+            raise HTTPException(422, "Purchasing budget cannot be negative")
+        return {
+            "budget": val,
+            "budget_configured": True,
+            "budget_status": "zero" if val == ZERO else "configured",
+            "budget_scope": "override",
+            "branch_id": branch_id,
+            "store_budget": str(store_budget) if store_budget is not None else None,
+            "branch_budgets": branch_budgets,
+        }
+
+    # In multi-branch setups when a specific branch is targeted, use that branch's explicit budget
+    if len(branches) > 1 and branch_id and branch_id != "all":
+        br = next((x for x in branches if x.id == branch_id), None)
+        if br is not None:
+            val = dec(br.budget)
+            return {
+                "budget": val,
+                "budget_configured": True,
+                "budget_status": "zero" if val == ZERO else "configured",
+                "budget_scope": "branch",
+                "branch_id": br.id,
+                "branch_name": br.name,
+                "store_budget": str(store_budget) if store_budget is not None else None,
+                "branch_budgets": branch_budgets,
+            }
+
+    if store_budget is None:
+        return {
+            "budget": None,
+            "budget_configured": False,
+            "budget_status": "unconfigured",
+            "budget_scope": "store",
+            "branch_id": None,
+            "store_budget": None,
+            "branch_budgets": branch_budgets,
+        }
+
+    return {
+        "budget": store_budget,
+        "budget_configured": True,
+        "budget_status": "zero" if store_budget == ZERO else "configured",
+        "budget_scope": "store",
+        "branch_id": None,
+        "store_budget": str(store_budget),
+        "branch_budgets": branch_budgets,
+    }
+
+
 def ai_assistant_query(db, business, query, language="en"):
     """
     Module 6: AI Business Assistant
@@ -1204,29 +1318,52 @@ def ai_assistant_query(db, business, query, language="en"):
         if not hikes:
             hikes = leak_data["leaks"][:3]
 
+        if not hikes:
+            text = {
+                "te": "ధర పెరుగుదల లేక మార్జిన్ తగ్గుదల ఉన్న ఉత్పత్తులు ప్రస్తుతం నిర్ధారిత ఇన్‌వాయిస్‌లలో గుర్తించబడలేదు.",
+                "hi": "सत्यापित इनवॉइस में अभी किसी उत्पाद की खरीद कीमत में बढ़ोतरी या मार्जिन दबाव नहीं मिला है।",
+            }.get(language, "No purchase price increases or margin pressure detected across verified supplier invoices so far.")
+            return {
+                "query": query,
+                "language": language,
+                "response": text,
+                "evidence": [],
+                "citations": citations,
+                "action_link": action_link,
+                "grounding_status": "verified",
+            }
+
         evidence = [
             {
                 "Product": h["name"],
                 "Verified Cost": f"₹{h.get('unit_cost', '0')}",
                 "Previous Cost": f"₹{h.get('prev_cost', 'N/A')}",
                 "Retail Price": f"₹{h.get('sell_price', '0')}",
-                "Impact": f"₹{h.get('estimated_monthly_loss', '0')}/mo",
+                "Impact": (
+                    f"₹{h['estimated_monthly_loss']}/mo"
+                    if h.get("estimated_monthly_loss") is not None
+                    else f"₹{h.get('unit_leak', '0')}/unit (no sales history)"
+                ),
             }
             for h in hikes[:5]
         ]
-
+        total_leak = leak_data["total_monthly_leakage_rupees"]
+        leak_note_en = (
+            f"causing an estimated gross margin leakage of ₹{total_leak}/month"
+            if dec(total_leak) > ZERO
+            else "recorded at the unit-cost level (sales velocity history needed for monthly estimate)"
+        )
         if language == "te":
-            text = f"ఈ నెలలో {len(hikes)} ఉత్పత్తుల కొనుగోలు ధరలు పెరిగాయి. ప్రధానంగా {hikes[0]['name'] if hikes else 'ఉత్పత్తులు'} ధర పెరిగింది, దీనివల్ల నెలకు దాదాపు ₹{leak_data['total_monthly_leakage_rupees']} లాభం తగ్గే అవకాశం ఉంది."
+            text = f"నిర్ధారిత ఇన్‌వాయిస్‌లలో {len(hikes)} ఉత్పత్తుల కొనుగోలు ధరలు లేదా మార్జిన్ సమస్యలు గుర్తించబడ్డాయి. ప్రధానంగా {hikes[0]['name']}, నెలకు దాదాపు ₹{total_leak} అంచనా ప్రభావం."
         elif language == "hi":
-            text = f"इस महीने {len(hikes)} उत्पादों की खरीद कीमतों में बढ़ोतरी हुई है। मुख्य रूप से {hikes[0]['name'] if hikes else 'उत्पादों'} की लागत बढ़ी है, जिससे अनुमानित ₹{leak_data['total_monthly_leakage_rupees']} मासिक मार्जिन कम हो रहा है।"
+            text = f"सत्यापित इनवॉइस में {len(hikes)} उत्पादों में लागत वृद्धि या मार्जिन दबाव मिला है, प्रमुख {hikes[0]['name']} (अनुमानित मासिक प्रभाव ₹{total_leak})।"
         else:
-            text = f"We detected verified purchase price increases across {len(hikes)} products this period. The most critical is {hikes[0]['name'] if hikes else 'several items'}, causing an estimated gross margin leakage of ₹{leak_data['total_monthly_leakage_rupees']}/month unless selling prices or supplier quotes are adjusted."
+            text = f"Detected verified purchase price increases or margin compression across {len(hikes)} products. Most prominent: {hikes[0]['name']}, {leak_note_en}."
 
     # Intent 2: Lowest Cost Supplier
     elif is_lowest_supplier:
         action_link = "/intelligence/suppliers"
         citations.append("Active supplier quotations and observed invoice delivery costs")
-        # Find item mentioned or show multi-supplier comparisons
         cheapest_quotes = []
         by_prod = defaultdict(list)
         for q_row in quotes:
@@ -1246,14 +1383,27 @@ def ai_assistant_query(db, business, query, language="en"):
                     })
 
         evidence = cheapest_quotes[:5]
-        top = cheapest_quotes[0] if cheapest_quotes else None
-
+        if not cheapest_quotes:
+            text = {
+                "te": "ధరలను పోల్చడానికి కనీసం రెండు సప్లయర్ కొటేషన్లు ఉన్న ఉత్పత్తులు ఇంకా లేవు.",
+                "hi": "तुलना करने के लिए अभी कम से कम दो सप्लायर कोटेशन वाले उत्पाद उपलब्ध नहीं हैं।",
+            }.get(language, "Insufficient comparable supplier quotes: add at least two supplier quotes for an item to compare lowest comparable cost.")
+            return {
+                "query": query,
+                "language": language,
+                "response": text,
+                "evidence": [],
+                "citations": citations,
+                "action_link": action_link,
+                "grounding_status": "insufficient_data",
+            }
+        top = cheapest_quotes[0]
         if language == "te":
-            text = f"సప్లయర్ ధరలను విశ్లేషించగా, {top['Product'] if top else 'ఉత్పత్తుల'} పై {top['Cheapest Supplier'] if top else 'కొత్త సప్లయర్'} అత్యల్ప ధర ({top['Best Rate'] if top else 'తక్కువ ధరకు'}) అందిస్తున్నారు. దీనివల్ల యూనిట్‌కు {top['Saving'] if top else 'మంచి ఆదా'} లభిస్తుంది."
+            text = f"సప్లయర్ ధరలను విశ్లేషించగా, {top['Product']} పై {top['Cheapest Supplier']} అత్యల్ప ధర ({top['Best Rate']}) అందిస్తున్నారు ({top['Saving']} ఆదా)."
         elif language == "hi":
-            text = f"आपूर्तिकर्ताओं के विश्लेषण से पता चलता है कि {top['Product'] if top else 'उत्पादों'} के लिए {top['Cheapest Supplier'] if top else 'न्यूनतम सप्लायर'} सबसे कम दर ({top['Best Rate'] if top else 'रियायती मूल्य'}) दे रहे हैं, जिससे प्रति यूनिट {top['Saving'] if top else 'बचत'} होगी।"
+            text = f"आपूर्तिकर्ताओं के विश्लेषण से {top['Product']} के लिए {top['Cheapest Supplier']} सबसे कम दर ({top['Best Rate']}) दे रहे हैं ({top['Saving']} बचत)।"
         else:
-            text = f"Based on verified supplier quotes, {top['Cheapest Supplier'] if top else 'preferred suppliers'} offer the lowest comparable cost for {top['Product'] if top else 'key items'} at {top['Best Rate'] if top else 'lower rates'}, saving {top['Saving'] if top else 'on unit procurement'}."
+            text = f"Based on verified supplier quotes, {top['Cheapest Supplier']} offers the lowest comparable cost for {top['Product']} at {top['Best Rate']}, saving {top['Saving']} vs competing quotes."
 
     # Intent 3: Reorder Recommendations Today
     elif is_reorder:
@@ -1278,6 +1428,20 @@ def ai_assistant_query(db, business, query, language="en"):
                 })
 
         evidence = reorder_items[:5]
+        if not reorder_items:
+            text = {
+                "te": "ప్రస్తుతం తక్కువ స్టాక్‌లో ఉన్న ఉత్పత్తులు ఏవీ లేవు; ప్రస్తుత విక్రయ వేగం ప్రకారం నిల్వలు సరిపడా ఉన్నాయి.",
+                "hi": "वर्तमान बिक्री गति के अनुसार अभी कोई उत्पाद कम स्टॉक में नहीं है।",
+            }.get(language, "All catalog products currently have sufficient usable stock relative to recorded demand.")
+            return {
+                "query": query,
+                "language": language,
+                "response": text,
+                "evidence": [],
+                "citations": citations,
+                "action_link": action_link,
+                "grounding_status": "verified",
+            }
         names_list = ", ".join([f"{item['Product']} ({item['Current Stock']})" for item in reorder_items[:3]])
 
         if language == "te":
@@ -1285,7 +1449,7 @@ def ai_assistant_query(db, business, query, language="en"):
         elif language == "hi":
             text = f"आपकी दुकान में {len(reorder_items)} उत्पाद कम स्टॉक पर हैं: {names_list}। ग्राहकों की मांग पूरी करने के लिए इन्हें तुरंत आर्डर करने की आवश्यकता है।"
         else:
-            text = f"You have {len(reorder_items)} products currently at low stock: {names_list}. Recommended for replenishment to prevent customer stockouts."
+            text = f"You have {len(reorder_items)} products at low or zero stock: {names_list}. Open Purchase Planner with a configured budget to generate supplier orders."
 
     # Intent 4: Top Sales This Week
     elif is_top_sales:
@@ -1311,37 +1475,69 @@ def ai_assistant_query(db, business, query, language="en"):
             for pid, qty in ranked[:5] if pid in prod_map
         ]
 
-        top_p = evidence[0]["Product"] if evidence else "Main staples"
+        if not evidence:
+            text = {
+                "te": "గత 7 రోజులలో నమోదైన అమ్మకాల రికార్డులు లేవు. త్వరిత విక్రయాలను నమోదు చేయండి లేదా సేల్స్ డేటా దిగుమతి చేయండి.",
+                "hi": "पिछले 7 दिनों में कोई बिक्री लेनदेन दर्ज नहीं है। विश्लेषण के लिए क्विक सेल या बिक्री डेटा जोड़ें।",
+            }.get(language, "No finalized sales transactions were recorded in the past 7 days. Record quick sales or import sales data to track top-selling items.")
+            return {
+                "query": query,
+                "language": language,
+                "response": text,
+                "evidence": [],
+                "citations": citations,
+                "action_link": "/overview",
+                "grounding_status": "insufficient_data",
+            }
+        top_p = evidence[0]["Product"]
 
         if language == "te":
-            text = f"గత 7 రోజుల్లో అత్యధికంగా అమ్ముడైన ఉత్పత్తి: {top_p} ({evidence[0]['Units Sold (7d)'] if evidence else '0'} యూనిట్లు). ఇది మీ స్టోర్‌లో అత్యంత వేగంగా తిరిగే వస్తువు."
+            text = f"గత 7 రోజుల్లో అత్యధికంగా అమ్ముడైన ఉత్పత్తి: {top_p} ({evidence[0]['Units Sold (7d)']} యూనిట్లు)."
         elif language == "hi":
-            text = f"पिछले 7 दिनों में सबसे अधिक बिक्री {top_p} की रही ({evidence[0]['Units Sold (7d)'] if evidence else '0'} यूनिट्स)। यह आपके स्टोर की सबसे तेज बिकने वाली वस्तु है।"
+            text = f"पिछले 7 दिनों में सबसे अधिक बिक्री {top_p} की रही ({evidence[0]['Units Sold (7d)']} यूनिट्स)।"
         else:
-            text = f"The highest volume product over the past 7 days is {top_p} with {evidence[0]['Units Sold (7d)'] if evidence else '0'} units sold, driving consistent store traffic."
+            text = f"The highest volume product over the past 7 days is {top_p} with {evidence[0]['Units Sold (7d)']} units sold."
 
     # Intent 5: Declining Gross Margins
     elif is_declining_margin:
         action_link = "/intelligence/profit-leaks"
-        citations.append("Historical purchase invoices vs POS sales discount ledger")
+        citations.append("Historical purchase invoices vs sales & product selling prices")
         leak_data = profit_leak_analysis(db, business)
+        if not leak_data["leaks"]:
+            text = {
+                "te": "ప్రస్తుతం మార్జిన్ తగ్గుదల లేదా ఖర్చు కంటే తక్కువ ధరకు అమ్మకాలు గుర్తించబడలేదు.",
+                "hi": "वर्तमान रिकॉर्ड में किसी उत्पाद के ग्रॉस मार्जिन में गिरावट नहीं मिली है।",
+            }.get(language, "No gross margin compression or below-cost selling issues were found in current verified records.")
+            return {
+                "query": query,
+                "language": language,
+                "response": text,
+                "evidence": [],
+                "citations": citations,
+                "action_link": action_link,
+                "grounding_status": "verified",
+            }
         evidence = [
             {
                 "Product": l["name"],
                 "Category": l["category"].replace("_", " ").title(),
                 "Current Margin": f"{l.get('margin_pct', 'N/A')}%",
-                "Monthly Leak": f"₹{l.get('estimated_monthly_loss', '0')}",
+                "Monthly Leak": (
+                    f"₹{l['estimated_monthly_loss']}/mo"
+                    if l.get("estimated_monthly_loss") is not None
+                    else f"₹{l.get('unit_leak', '0')}/unit (no sales history)"
+                ),
                 "Action": l.get("remedy", "")
             }
             for l in leak_data["leaks"][:5]
         ]
 
         if language == "te":
-            text = f"మొత్తం {leak_data['affected_products_count']} ఉత్పత్తులలో లాభాల మార్జిన్ తగ్గినట్లు గుర్తించబడింది. నెలకు సుమారు ₹{leak_data['total_monthly_leakage_rupees']} మేర లాభం లీక్ అవుతోంది. అమ్మకపు ధరను పెంచడం లేదా సప్లయర్లతో చర్చించడం అవసరం."
+            text = f"మొత్తం {leak_data['affected_products_count']} ఉత్పత్తులలో మార్జిన్ సమస్యలు గుర్తించబడ్డాయి (అంచనా మాసిక ప్రభావం ₹{leak_data['total_monthly_leakage_rupees']})."
         elif language == "hi":
-            text = f"कुल {leak_data['affected_products_count']} उत्पादों में ग्रॉस मार्जिन में गिरावट दर्ज की गई है। इससे मासिक लगभग ₹{leak_data['total_monthly_leakage_rupees']} का संभावित नुकसान हो रहा है।"
+            text = f"कुल {leak_data['affected_products_count']} उत्पादों में मार्जिन दबाव दर्ज किया गया है (अनुमानित मासिक प्रभाव ₹{leak_data['total_monthly_leakage_rupees']})।"
         else:
-            text = f"Identified {leak_data['affected_products_count']} SKUs with gross margin compression or selling below verified cost, representing an estimated ₹{leak_data['total_monthly_leakage_rupees']} monthly leakage."
+            text = f"Identified {leak_data['affected_products_count']} SKUs with margin compression or below-cost sales (estimated monthly leakage based on available sales velocity: ₹{leak_data['total_monthly_leakage_rupees']})."
 
     # Intent 6: Unmet Customer Requests
     elif is_unmet_demand:
@@ -1358,21 +1554,76 @@ def ai_assistant_query(db, business, query, language="en"):
             }
             for o in demand_data["opportunities"][:5]
         ]
-        top_req = evidence[0]["Requested Product"] if evidence else "None yet"
+        if not evidence:
+            text = {
+                "te": "కస్టమర్ అడిగిన కానీ స్టాక్‌లో లేని వస్తువుల అభ్యర్థనలు ఇంకా నమోదు కాలేదు.",
+                "hi": "ग्राहकों द्वारा मांगी गई अनुपलब्ध वस्तुओं का अभी कोई रिकॉर्ड नहीं है।",
+            }.get(language, "No customer requests for unstocked items have been logged yet. Log unmet requests in Local Demand Intelligence.")
+            return {
+                "query": query,
+                "language": language,
+                "response": text,
+                "evidence": [],
+                "citations": citations,
+                "action_link": action_link,
+                "grounding_status": "insufficient_data",
+            }
+        top_req = evidence[0]["Requested Product"]
 
         if language == "te":
-            text = f"కస్టమర్లు కోరిన కానీ ప్రస్తుతం స్టోర్‌లో లేని వస్తువులలో '{top_req}' అగ్రస్థానంలో ఉంది. దీనికి అత్యధిక డిమాండ్ స్కోర్ ఉంది మరియు ఒక చిన్న ట్రయల్ బ్యాచ్ ఆర్డర్ చేయడం మంచిది."
+            text = f"కస్టమర్లు కోరిన కానీ ప్రస్తుతం స్టోర్‌లో లేని వస్తువులలో '{top_req}' అగ్రస్థానంలో ఉంది. చిన్న ట్రయల్ బ్యాచ్ అంచనా వేయవచ్చు."
         elif language == "hi":
-            text = f"ग्राहकों द्वारा मांगी गई अनुपलब्ध वस्तुओं में '{top_req}' सबसे आगे है। इसका ऑपर्च्युनिटी स्कोर अधिक है और इसका एक छोटा ट्रायल आर्डर मंगाना उचित रहेगा।"
+            text = f"ग्राहकों द्वारा मांगी गई अनुपलब्ध वस्तुओं में '{top_req}' सबसे आगे है। छोटे ट्रायल आर्डर पर विचार करें।"
         else:
-            text = f"The Unmet Demand Register shows '{top_req}' as the most requested unstocked product. Based on our opportunity scoring, a small trial order is recommended."
+            text = f"The Unmet Demand Register shows '{top_req}' as the most requested unstocked product ({evidence[0]['Requests']} requests logged)."
 
     # Intent 7: Suggested Purchase Cost
     elif is_suggested_cost:
         action_link = "/purchasing/planner"
-        citations.append("Budget optimizer, minimum order quantities, and supplier price tier schedules")
+        citations.append("Business budget configuration, optimizer constraints, and supplier quotes")
+        budget_info = resolve_purchasing_budget(db, business)
+        if not budget_info["budget_configured"]:
+            evidence = [
+                {"Setting": "Purchasing Budget", "Status": "Not configured"},
+                {"Setting": "Catalog Products", "Status": str(len(products))},
+            ]
+            if language == "te":
+                text = "స్టోర్ కొనుగోలు బడ్జెట్ ఇంకా సెటప్ చేయబడలేదు. కొనుగోలు ప్రణాళిక మరియు ఖర్చు అంచనా చూడటానికి సెట్టింగ్స్ లేదా ప్లానర్‌లో బడ్జెట్ నమోదు చేయండి."
+            elif language == "hi":
+                text = "स्टोर के लिए खरीद बजट अभी सेट नहीं किया गया है। खरीद लागत और सुझाव देखने के लिए सेटिंग्स या प्लानर में अपना बजट दर्ज करें।"
+            else:
+                text = "No purchasing budget has been configured yet. Configure your store purchasing budget in Business Settings or enter an amount in the Purchase Planner to calculate order quantities and spend."
+            return {
+                "query": query,
+                "language": language,
+                "response": text,
+                "evidence": evidence,
+                "citations": citations,
+                "action_link": "/administration/settings",
+                "grounding_status": "insufficient_data",
+                "budget_configured": False,
+                "budget_status": "unconfigured",
+            }
+
+        configured_budget = budget_info["budget"]
+        if configured_budget <= ZERO:
+            text = (
+                "Your configured purchasing budget is ₹0.00, so ₹0.00 is allocated for reorders. "
+                "Increase the purchasing budget above ₹0 to generate order recommendations."
+            )
+            return {
+                "query": query,
+                "language": language,
+                "response": text,
+                "evidence": [{"Setting": "Configured Budget", "Status": "₹0.00 (Zero Budget)"}],
+                "citations": citations,
+                "action_link": action_link,
+                "budget_configured": True,
+                "budget_status": "zero",
+            }
+
         try:
-            rec, _ = recommend(db, business, D("20000"))
+            rec, _ = recommend(db, business, configured_budget)
         except Exception:
             rec = []
         evidence = [
@@ -1380,19 +1631,24 @@ def ai_assistant_query(db, business, query, language="en"):
                 "Product": l["name"],
                 "Quantity": f"{l['qty']} units",
                 "Supplier": suppliers.get(l["supplier_id"], Supplier(name="Supplier")).name,
-                "Spend": f"₹{l['cash_spend']:.2f}",
-                "Benefit": f"₹{l['benefit_estimate']:.2f}"
+                "Spend": f"₹{l['cash_spend']}",
+                "Benefit": f"₹{l['benefit_estimate']}"
             }
             for l in rec[:5]
         ]
         total_spend = sum((dec(l["cash_spend"]) for l in rec), ZERO)
 
         if language == "te":
-            text = f"ప్రస్తుత సిఫార్సు చేసిన కొనుగోలు ప్లాన్ ప్రకారం మొత్తం ఖర్చు ₹{total_spend:.2f}. ఇది మీ కొనుగోలు బడ్జెట్ పరిమితికి లోబడి ఉండి అత్యధిక లాభం తెచ్చే వస్తువులకు ప్రాధాన్యత ఇస్తుంది."
+            text = f"మీరు నిర్ధారించిన ₹{configured_budget:.2f} బడ్జెట్ పరిమితి ప్రకారం సిఫార్సు చేసిన కొనుగోలు ప్లాన్ ఖర్చు ₹{total_spend:.2f} ({len(rec)} ఉత్పత్తులు)."
         elif language == "hi":
-            text = f"सिफारिश किए गए खरीद प्लान के अनुसार कुल अनुमानित खर्च ₹{total_spend:.2f} है। यह आपके खरीद बजट के अंतर्गत सबसे आवश्यक स्टॉक को प्राथमिकता देता है।"
+            text = f"आपके निर्धारित ₹{configured_budget:.2f} खरीद बजट के अनुसार अनुशंसित खरीद प्लान की अनुमानित लागत ₹{total_spend:.2f} ({len(rec)} आइटम) है।"
         else:
-            text = f"The cash-flow-aware purchase plan requires an estimated ₹{total_spend:.2f} across {len(rec)} prioritized lines, maximizing stock coverage within your available working capital."
+            text = (
+                f"Using your configured purchasing budget of ₹{configured_budget:.2f}, the purchase plan allocates "
+                f"₹{total_spend:.2f} across {len(rec)} prioritized lines."
+                if rec
+                else f"With your configured purchasing budget of ₹{configured_budget:.2f}, no feasible reorder lines currently qualify (check verified demand, stock records, or supplier quotes)."
+            )
 
     # Default overview
     else:
@@ -1423,36 +1679,38 @@ def ai_assistant_query(db, business, query, language="en"):
     }
 
 
-def unified_decision_summary(db, business, budget=D("25000")):
+def unified_decision_summary(db, business, budget=None, branch_id=None):
     """
     Unified Purchase Decision Engine & Supplier Negotiation Insights
-    Answers the 7 core questions from the proposal:
-    1. What is running low?
-    2. What is selling or being requested?
-    3. What quantity is justified?
-    4. Which supplier offers the best comparable total cost?
-    5. Is the supplier reliable based on recorded history?
-    6. Does the purchase fit the available budget?
-    7. What is the expected benefit and what is the uncertainty?
-    Plus factual negotiation talking points.
+    Uses the canonical purchasing budget and verified store records only.
+    Never invents unit costs, demand figures, or budget amounts.
     """
     products = rows(db, Product, business.id)
     stocks = {s["product_id"]: s for s in inventory(db, business)}
-    forecast_map = {f["product_id"]: f for f in forecasts(db, business)}
     quotes = rows(db, Quote, business.id)
     suppliers = {s.id: s for s in rows(db, Supplier, business.id)}
     unmet = db.scalars(select(UnmetDemandRequest).where(UnmetDemandRequest.business_id == business.id)).all()
     cards = scorecards(db, business.id)
-    try:
-        recommended_lines, _ = recommend(db, business, budget)
-    except Exception:
-        recommended_lines = []
+    budget_info = resolve_purchasing_budget(db, business, override_budget=budget, branch_id=branch_id)
+    effective_budget = budget_info["budget"]
 
-    # 1. Running low
-    running_low = [
-        {"product": p.name, "available": stocks.get(p.id, {}).get("available", "0"), "unit": p.unit}
-        for p in products if dec(stocks.get(p.id, {}).get("available", "0")) <= ZERO
-    ]
+    recommended_lines = []
+    snapshot_meta = {"excluded": [], "unfilled_demand": []}
+    if effective_budget is not None and effective_budget > ZERO:
+        try:
+            recommended_lines, snapshot_meta = recommend(db, business, effective_budget)
+        except Exception:
+            recommended_lines = []
+
+    # 1. Running low (out of stock or <= real configured/forecast reorder level)
+    running_low = []
+    for p in products:
+        stk = stocks.get(p.id, {})
+        avail = dec(stk.get("available", "0"))
+        rop_raw = stk.get("reorder_point")
+        rop = dec(rop_raw) if rop_raw is not None else None
+        if avail <= ZERO or (rop is not None and rop > ZERO and avail <= rop):
+            running_low.append({"product": p.name, "available": str(avail), "unit": p.unit})
 
     # 2. Demand drivers
     requested_items = [
@@ -1471,11 +1729,10 @@ def unified_decision_summary(db, business, budget=D("25000")):
         if not p or not supp:
             continue
 
-        # Look for historical cheaper purchases from same or competitor supplier
         hist_lines = [l for l in all_lines if l.product_id == p.id and l.transaction_id in txs]
         for l in hist_lines:
             prev_tx = txs[l.transaction_id]
-            if l.unit_cost < q.unit_cost * D("0.96"): # at least 4% cheaper previously
+            if l.unit_cost < q.unit_cost * D("0.96"):
                 prev_supp = suppliers.get(prev_tx.supplier_id, Supplier(name="Another Supplier"))
                 negotiation_points.append({
                     "product": p.name,
@@ -1488,64 +1745,47 @@ def unified_decision_summary(db, business, budget=D("25000")):
                 break
 
     recs = []
-    if recommended_lines:
-        for idx, rl in enumerate(recommended_lines):
-            p = next((x for x in products if x.id == rl.get("product_id")), None)
-            recs.append({
-                "id": str(idx + 1),
-                "product_id": rl.get("product_id"),
-                "product_name": rl.get("product_name") or (p.name if p else "Product"),
-                "current_stock": float(stocks.get(rl.get("product_id"), {}).get("available", 0)),
-                "suggested_qty": float(rl.get("units") or rl.get("qty", 10)),
-                "est_cost": float(rl.get("cash_spend", 0)),
-                "reason": "Optimal replenishment (budget & velocity)",
-                "supplier_name": rl.get("supplier_name", "Primary Supplier"),
-            })
-    else:
-        # Build live recommendations from low stock and out-of-stock items prioritized by stockout urgency
-        low_stock_products = sorted(
-            [p for p in products if dec(stocks.get(p.id, {}).get("available", "0")) <= D("10")],
-            key=lambda p: (dec(stocks.get(p.id, {}).get("available", "0")), p.name.lower()),
-        )
-        running_budget = dec(budget)
-        for idx, p in enumerate(low_stock_products):
-            avail = dec(stocks.get(p.id, {}).get("available", "0"))
-            unit_cost = dec(p.sell_price) * D("0.8") if p.sell_price else D("100")
-            p_quotes = [q for q in quotes if q.product_id == p.id]
-            if p_quotes:
-                unit_cost = p_quotes[0].unit_cost
-            if unit_cost <= ZERO:
-                continue
-            pack = dec(p.pack) if p.pack and dec(p.pack) > 0 else D("1")
-            needed = max(D("20"), pack * D("2"))
-            if running_budget < needed * unit_cost:
-                # Scale to largest affordable pack within remaining budget
-                affordable_packs = int(running_budget // (pack * unit_cost))
-                needed = D(affordable_packs) * pack
-            cost = needed * unit_cost
-            if needed > ZERO and running_budget >= cost:
-                supp_name = suppliers.get(p_quotes[0].supplier_id, Supplier(name="Wholesale Supplier")).name if p_quotes else "Wholesale Supplier"
-                recs.append({
-                    "id": str(idx + 1),
-                    "product_id": p.id,
-                    "product_name": p.name,
-                    "current_stock": float(avail),
-                    "suggested_qty": float(needed),
-                    "est_cost": float(cost),
-                    "reason": "Out of stock - reorder urgent" if avail <= ZERO else "Low stock alert",
-                    "supplier_name": supp_name,
-                })
-                running_budget = max(ZERO, running_budget - cost)
+    for idx, rl in enumerate(recommended_lines):
+        p = next((x for x in products if x.id == rl.get("product_id")), None)
+        supp = suppliers.get(rl.get("supplier_id"))
+        recs.append({
+            "id": str(idx + 1),
+            "product_id": rl.get("product_id"),
+            "product_name": rl.get("name") or rl.get("product_name") or (p.name if p else "Product"),
+            "current_stock": float(stocks.get(rl.get("product_id"), {}).get("available", 0)),
+            "suggested_qty": float(rl.get("qty", 0)),
+            "est_cost": float(rl.get("cash_spend", 0)),
+            "explanation": rl.get("explanation", ""),
+            "reason": rl.get("explanation") or "Verified demand velocity & supplier quote",
+            "supplier_name": supp.name if supp else (rl.get("supplier_name") or "Supplier"),
+        })
+
+    message = None
+    if not budget_info["budget_configured"]:
+        message = "No purchasing budget configured. Set your budget in Business Settings or enter an available amount to calculate order quantities."
+    elif effective_budget == ZERO:
+        message = "Purchasing budget is set to ₹0.00. Increase budget above ₹0 to schedule orders."
+    elif not recs and products:
+        message = "No feasible purchase lines qualify under verified demand, stock evidence, and supplier quotes."
 
     return {
-        "budget": str(budget),
-        "total_spend": str(sum((r["est_cost"] for r in recs), 0.0)),
+        "budget": str(effective_budget) if effective_budget is not None else None,
+        "budget_amount": str(effective_budget) if effective_budget is not None else None,
+        "budget_configured": budget_info["budget_configured"],
+        "budget_status": budget_info["budget_status"],
+        "budget_scope": budget_info["budget_scope"],
+        "budget_source": budget_info["budget_scope"],
+        "branch_id": budget_info.get("branch_id"),
+        "branch_budgets": budget_info["branch_budgets"],
+        "total_spend": f"{sum((dec(r['est_cost']) for r in recs), ZERO):.2f}",
         "running_low_count": len(running_low),
         "running_low_preview": running_low[:4],
         "unmet_requests_count": len(requested_items),
         "unmet_requests_preview": requested_items[:4],
         "recommended_lines_count": len(recs),
         "recommendations": recs,
+        "excluded": snapshot_meta.get("excluded", []),
         "supplier_scorecards": cards,
         "negotiation_insights": negotiation_points[:5],
+        "message": message,
     }

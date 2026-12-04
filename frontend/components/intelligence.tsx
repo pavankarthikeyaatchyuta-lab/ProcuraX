@@ -206,19 +206,34 @@ export function LostSaleForm() {
 }
 export function Planner() {
   const w = useWorkspace(),
-    [budget, setBudget] = useState("50000"),
-    [appliedBudget, setAppliedBudget] = useState("50000"),
+    [budget, setBudget] = useState(""),
+    [appliedBudget, setAppliedBudget] = useState(""),
     [tab, setTab] = useState<"recommendations" | "comparison" | "details">("recommendations"),
     [selectedItems, setSelectedItems] = useState<Record<string, boolean>>({}),
     baskets = useResource("/baskets"),
     suppliers = useResource("/suppliers"),
     payables = useResource("/workspace/payables"),
-    decision = useResource("/decision-engine?budget=" + (appliedBudget || "50000")),
+    decision = useResource(
+      "/decision-engine" +
+        (appliedBudget.trim() !== ""
+          ? "?budget=" + encodeURIComponent(appliedBudget.trim())
+          : ""),
+    ),
     action = useAction(async () => {
       await baskets.reload();
       await decision.reload();
     }),
     [copiedPitch, setCopiedPitch] = useState(false);
+
+  useEffect(() => {
+    if (appliedBudget === "" && decision.data) {
+      if (decision.data.budget_configured && decision.data.budget_amount != null) {
+        setBudget(String(decision.data.budget_amount));
+      } else if (!decision.data.budget_configured) {
+        setBudget("");
+      }
+    }
+  }, [decision.data, appliedBudget]);
 
   const payableItems = Array.isArray(payables.data)
     ? payables.data
@@ -287,20 +302,36 @@ export function Planner() {
             className="planner-header-budget"
             onSubmit={(e) => {
               e.preventDefault();
-              const nextBudget = budget && Number(budget) > 0 ? budget : "50000";
-              setBudget(nextBudget);
-              if (nextBudget === appliedBudget) {
+              const trimmed = budget.trim();
+              if (trimmed === "") {
+                if (appliedBudget === "") {
+                  decision.reload();
+                } else {
+                  setAppliedBudget("");
+                }
+                w.setNotice("Using canonical store budget configuration.");
+                return;
+              }
+              const num = Number(trimmed);
+              if (!Number.isFinite(num) || num < 0) return;
+              if (trimmed === appliedBudget) {
                 decision.reload();
               } else {
-                setAppliedBudget(nextBudget);
+                setAppliedBudget(trimmed);
               }
-              w.setNotice(`Recalculated recommendations for ₹${Number(nextBudget).toLocaleString("en-IN")} budget.`);
+              w.setNotice(
+                num === 0
+                  ? "Applied ₹0 budget cap — order recommendations paused."
+                  : `Recalculated recommendations for ₹${num.toLocaleString("en-IN")} budget.`,
+              );
             }}
           >
             <span className="budget-input-label">Budget (₹):</span>
             <input
               type="number"
-              min="1"
+              min="0"
+              step="any"
+              placeholder="Set in Settings"
               className="budget-input-field"
               value={budget}
               onChange={(e) => setBudget(e.target.value)}
@@ -317,6 +348,48 @@ export function Planner() {
       </div>
 
       <ErrorBox error={action.error || decision.error} />
+
+      {decision.data && decision.data.budget_configured === false && (
+        <div
+          style={{
+            marginBottom: "16px",
+            padding: "12px 16px",
+            background: "#fffbeb",
+            border: "1px solid #fde68a",
+            borderRadius: "10px",
+            fontSize: "13px",
+            color: "#92400e",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "12px",
+            flexWrap: "wrap",
+          }}
+        >
+          <span>
+            <strong>No purchasing budget configured.</strong> ProcuraX will not invent a default cap — configure your store budget in Business Settings or enter an amount above.
+          </span>
+          <Link href="/administration/settings" style={{ color: "#1d4ed8", fontWeight: 600 }}>
+            Open Business Settings →
+          </Link>
+        </div>
+      )}
+
+      {decision.data && decision.data.budget_status === "zero" && (
+        <div
+          style={{
+            marginBottom: "16px",
+            padding: "12px 16px",
+            background: "#f8fafc",
+            border: "1px solid #cbd5e1",
+            borderRadius: "10px",
+            fontSize: "13px",
+            color: "#334155",
+          }}
+        >
+          <strong>Zero Purchasing Budget (₹0):</strong> Order recommendations are intentionally paused while budget is ₹0.
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="card-panel" style={{ paddingBottom: "12px" }}>
@@ -451,7 +524,11 @@ export function Planner() {
             </div>
             <div style={{ padding: "12px", background: "#f8fafc", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
               <h5 style={{ margin: "0 0 4px", fontSize: "13px", color: "#0f172a" }}>4. Budget Fit</h5>
-              <p style={{ margin: 0, fontSize: "12px", color: "#64748b" }}>Capped at ₹{Number(budget || 0).toLocaleString("en-IN")}, prioritizing zero stockout items.</p>
+              <p style={{ margin: 0, fontSize: "12px", color: "#64748b" }}>
+                {decision.data?.budget_configured
+                  ? `Capped at ₹${Number(decision.data?.budget_amount ?? 0).toLocaleString("en-IN")} (${decision.data?.budget_source || "configured"}), prioritizing zero-stockout items.`
+                  : "No purchasing budget configured; enter a budget above or in Business Settings."}
+              </p>
             </div>
           </div>
         )}

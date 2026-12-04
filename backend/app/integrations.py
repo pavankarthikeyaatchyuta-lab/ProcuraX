@@ -14,7 +14,11 @@ from .models import *
 from .domain import dec, rows, owned, audit, matching
 from .schemas import PurchaseLine
 from .imports import post_transaction
-from .offline_ocr import run_offline_ocr
+from .offline_ocr import (
+    run_offline_ocr,
+    assess_reconciliation,
+    _normalize_date,
+)
 from .security import decrypt
 
 REGIONS = {
@@ -628,11 +632,13 @@ def enrich_extraction_with_catalog(db, business_id: str, extracted: dict) -> dic
     return extracted
 
 
-def extract_document(db, document):
+def extract_document(db, document, progress_cb=None):
     content = Path(document.path).read_bytes()
     scan_file(content)
+    business = db.get(Business, document.business_id)
+    has_cloud_consent = bool(business and (business.settings or {}).get("ocr_consent"))
     processor = os.getenv("GOOGLE_DOCUMENT_AI_PROCESSOR", "")
-    if processor and "/locations/eu/" in processor:
+    if processor and "/locations/eu/" in processor and has_cloud_consent:
         try:
             from google.cloud import documentai_v1 as documentai
             client = documentai.DocumentProcessorServiceClient(
@@ -646,7 +652,12 @@ def extract_document(db, document):
                     ),
                 )
             ).document
-            extracted = {"lines": [], "processor": processor}
+            extracted = {
+                "lines": [],
+                "processor": processor,
+                "ocr_engine": "google-documentai",
+                "processing_mode": "cloud_document_ai",
+            }
             for entity in result.entities:
                 if entity.type_ == "line_item":
                     fields = {p.type_.split("/")[-1]: p.mention_text for p in entity.properties}
@@ -669,8 +680,16 @@ def extract_document(db, document):
                         entity.normalized_value.text or entity.mention_text
                     )
             extracted["invoice_no"] = extracted.get("invoice_id", "")
-            extracted["date"] = extracted.get("invoice_date", "")
-            extracted["total"] = extracted.get("total_amount", "")
+            raw_date = extracted.get("invoice_date", "")
+            parsed_date = _normalize_date(raw_date)
+            extracted["raw_date"] = raw_date
+            extracted["date"] = parsed_date
+            extracted["date_requires_review"] = parsed_date is None
+            extracted["total"] = extracted.get("total_amount", "") or None
+            extracted["reconciliation"] = assess_reconciliation(extracted)
+            extracted["requires_manual_review"] = (
+                parsed_date is None or extracted["reconciliation"]["status"] != "VERIFIED"
+            )
             enrich_extraction_with_catalog(db, document.business_id, extracted)
             publish_extraction(db, document, extracted)
             return
@@ -681,7 +700,6 @@ def extract_document(db, document):
     import json
     import re
     import time
-    from datetime import datetime
 
     try:
         data = json.loads(content.decode("utf-8"))
@@ -690,6 +708,9 @@ def extract_document(db, document):
         extracted = einvoice(data)
         if extracted.get("lines") or extracted.get("invoice_no"):
             extracted.setdefault("ocr_engine", "einvoice-json")
+            extracted.setdefault("processing_mode", "structured_einvoice")
+            extracted["reconciliation"] = assess_reconciliation(extracted)
+            extracted["date_requires_review"] = not bool(extracted.get("date"))
             enrich_extraction_with_catalog(db, document.business_id, extracted)
             publish_extraction(db, document, extracted)
             return
@@ -728,13 +749,19 @@ def extract_document(db, document):
                 tot = sum(float(l["qty"]) * float(l["rate"]) * 1.05 for l in parsed_lines)
                 extracted = {
                     "invoice_no": f"INV-{int(time.time()) % 10000:04d}",
-                    "date": datetime.now().strftime("%Y-%m-%d"),
+                    "date": None,
+                    "raw_date": "",
+                    "date_requires_review": True,
                     "supplier_name": Path(document.name).stem.replace("_", " ").title(),
                     "supplier_gstin": "",
                     "total": f"{tot:.2f}",
                     "lines": parsed_lines,
                     "ocr_engine": "csv-text",
+                    "processing_mode": "csv_parser",
+                    "raw_ocr_text": text_str,
                 }
+                extracted["reconciliation"] = assess_reconciliation(extracted)
+                extracted["requires_manual_review"] = True
                 enrich_extraction_with_catalog(db, document.business_id, extracted)
                 publish_extraction(db, document, extracted)
                 return
@@ -742,24 +769,27 @@ def extract_document(db, document):
             pass
 
     # 3. Offline local OCR + local Ollama model (qwen3.5:4b / RapidOCR / PyMuPDF)
-    offline_result = run_offline_ocr(content, document.mime, document.name)
+    offline_result = run_offline_ocr(
+        content, document.mime, document.name, progress_cb=progress_cb
+    )
     if offline_result:
         enrich_extraction_with_catalog(db, document.business_id, offline_result)
         publish_extraction(db, document, offline_result)
         return
 
     # 4. Empty review fallback when no text or line items could be recognized
-    clean_title = Path(document.name).stem.replace("_", " ").replace("-", " ").strip().title()
-    if clean_title.lower() in ("image", "file", "document", "upload", "blob"):
-        clean_title = "Supplier Invoice"
-
     extracted = {
         "invoice_no": "",
-        "date": datetime.now().strftime("%Y-%m-%d"),
-        "supplier_name": clean_title,
+        "date": None,
+        "raw_date": "",
+        "date_requires_review": True,
+        "supplier_name": "",
         "supplier_gstin": "",
-        "total": "0.00",
+        "total": None,
+        "raw_ocr_text": "",
         "ocr_engine": "manual-entry",
+        "processing_mode": "manual_fallback",
+        "requires_manual_review": True,
         "lines": [
             {
                 "raw_description": "",
@@ -771,9 +801,11 @@ def extract_document(db, document):
                 "tax_pct": "0",
                 "freight": "0",
                 "confidence": 0.0,
+                "requires_manual_review": True,
             }
         ],
     }
+    extracted["reconciliation"] = assess_reconciliation(extracted)
     publish_extraction(db, document, extracted)
 
 
@@ -820,9 +852,17 @@ def run_job(job_id):
                 document = owned(
                     db, Document, job.payload["document_id"], job.business_id
                 )
+                last_progress: dict = {}
+
+                def _update_progress(info: dict):
+                    nonlocal last_progress
+                    last_progress = info
+                    job.result = {"document_id": document.id, "progress": info}
+                    db.commit()
+
                 if document.status != "verified":
-                    extract_document(db, document)
-                job.result = {"document_id": document.id}
+                    extract_document(db, document, progress_cb=_update_progress)
+                job.result = {"document_id": document.id, "progress": last_progress}
             elif job.kind == "zoho_sync":
                 job.result = sync_zoho(db, job.business_id)
             elif job.kind == "zoho_drafts":

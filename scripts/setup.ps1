@@ -17,5 +17,5 @@ CLAMAV_HOST=127.0.0.1
 "@ | Set-Content -LiteralPath $envFile -Encoding utf8
 New-Item -ItemType Directory -Force -Path (Join-Path $root 'secrets') | Out-Null
 Write-Host 'Created local credentials. Keep .env private.'
-Write-Host 'Demo login: owner@vyaya.local'
+Write-Host 'Demo login: owner@procurax.local'
 Write-Host "Demo password: $demoPassword"

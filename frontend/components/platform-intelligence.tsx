@@ -65,6 +65,22 @@ export function ProfitLeakDetector() {
         </div>
       </div>
 
+      {resource.data?.distinction_note && (
+        <div
+          style={{
+            marginBottom: "14px",
+            padding: "10px 14px",
+            background: "#f8fafc",
+            border: "1px solid #e2e8f0",
+            borderRadius: "8px",
+            fontSize: "12.5px",
+            color: "#475569",
+          }}
+        >
+          {resource.data.distinction_note}
+        </div>
+      )}
+
       <div className="card-panel">
         <div style={{ display: "flex", gap: "8px", borderBottom: "1px solid #e2e8f0", paddingBottom: "12px", marginBottom: "16px" }}>
           <button
@@ -115,11 +131,16 @@ export function ProfitLeakDetector() {
                   key: "estimated_monthly_loss",
                   label: "Est. Monthly Leak",
                   numeric: true,
-                  render: (r) => (
-                    <span style={{ color: "#ef4444", fontWeight: 700 }}>
-                      {money(r.estimated_monthly_loss ?? 0)}
-                    </span>
-                  ),
+                  render: (r) =>
+                    r.estimated_monthly_loss != null ? (
+                      <span style={{ color: "#ef4444", fontWeight: 700 }}>
+                        {money(r.estimated_monthly_loss)}
+                      </span>
+                    ) : (
+                      <span style={{ fontSize: "12px", color: "#64748b" }}>
+                        {r.unit_leak != null ? `₹${Number(r.unit_leak).toFixed(2)}/unit` : "N/A"} · Insufficient sales history
+                      </span>
+                    ),
                 },
                 {
                   key: "severity",
@@ -192,7 +213,14 @@ export function ProfitLeakDetector() {
                   key: "estimated_monthly_loss",
                   label: "Monthly Impact",
                   numeric: true,
-                  render: (r) => <strong>{money(r.estimated_monthly_loss ?? 0)}</strong>,
+                  render: (r) =>
+                    r.estimated_monthly_loss != null ? (
+                      <strong>{money(r.estimated_monthly_loss)}</strong>
+                    ) : (
+                      <span style={{ fontSize: "12px", color: "#64748b" }}>
+                        {r.unit_leak != null ? `₹${Number(r.unit_leak).toFixed(2)}/unit` : "N/A"} · Insufficient sales history
+                      </span>
+                    ),
                 },
               ]}
             />

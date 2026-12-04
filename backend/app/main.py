@@ -27,7 +27,7 @@ from fastapi import (
 )
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, FileResponse, RedirectResponse
-from sqlalchemy import select, update, delete, text
+from sqlalchemy import select, update, delete, text, func
 from sqlalchemy.exc import IntegrityError
 from .db import get_db, now, uid
 from .models import *
@@ -247,7 +247,7 @@ def mfa_setup(user=Depends(current), db=Depends(get_db)):
     return {
         "secret": secret,
         "uri": pyotp.TOTP(secret).provisioning_uri(
-            name=user.email, issuer_name="Vyaya"
+            name=user.email, issuer_name="ProcuraX"
         ),
     }
 
@@ -1485,7 +1485,7 @@ def safe_csv(value):
 
 @app.put(B + "/settings")
 def settings(business_id, payload: Settings, user=Depends(owner), db=Depends(get_db)):
-    values = payload.model_dump(exclude={"version", "store_name"})
+    values = payload.model_dump(exclude={"version", "store_name"}, mode="json")
     update_vals = {"settings": values, "version": Business.version + 1}
     if payload.store_name and payload.store_name.strip():
         update_vals["name"] = payload.store_name.strip()
@@ -1927,35 +1927,19 @@ def ask_assistant(
 # -------------------------------------------------------------
 @app.get(B + "/decision-engine")
 def get_decision_engine(
-    business_id: str, budget: float | None = None, user=Depends(access), db=Depends(get_db)
+    business_id: str,
+    request: Request,
+    budget: float | None = None,
+    branch_id: str | None = None,
+    user=Depends(access),
+    db=Depends(get_db),
 ):
     b = db.get(Business, business_id)
     if not b:
         raise HTTPException(404, "Business not found")
-    saved_budget = b.settings.get("purchasing_budget")
-    eff_budget = None
-    if budget is not None and budget > 0:
-        eff_budget = Decimal(str(budget))
-    elif saved_budget is not None and float(saved_budget) > 0:
-        eff_budget = Decimal(str(saved_budget))
-
-    if eff_budget is None:
-        low_items = [s for s in inventory(db, b) if s.get("risk") != "healthy"]
-        unmet = db.scalars(
-            select(UnmetDemandRequest).where(UnmetDemandRequest.business_id == b.id)
-        ).all()
-        return out({
-            "budget_configured": False,
-            "running_low_count": len(low_items),
-            "running_low_preview": [{"product": s["name"]} for s in low_items[:5]],
-            "unmet_requests_count": len(unmet),
-            "unmet_requests_preview": [{"product": u.product_name} for u in unmet[:5]],
-            "budget": "0",
-            "message": "No cash budget declared. Enter available purchasing budget to compute order quantities.",
-        })
-
-    res = unified_decision_summary(db, b, eff_budget)
-    res["budget_configured"] = True
+    resolved_branch_id = branch_id or request.headers.get("x-branch-id")
+    override = Decimal(str(budget)) if budget is not None else None
+    res = unified_decision_summary(db, b, budget=override, branch_id=resolved_branch_id)
     return out(res)
 
 
@@ -1980,28 +1964,76 @@ async def quick_record_sale(
         br = db.query(Branch).filter(Branch.business_id == b.id).first()
         branch_id = br.id if br else None
 
-    products = rows(db, Product, b.id)
-    p = next((x for x in products if x.name.lower() == payload.product_name.lower() or x.sku.lower() == payload.product_name.lower()), None)
-    if not p:
-        p = Product(
-            business_id=b.id,
-            name=payload.product_name,
-            sku=uid()[:8].upper(),
-            sell_price=payload.unit_price,
-            pack=Decimal("1"),
-            unit="unit",
+    source_key = (payload.idempotency_key or "").strip() or uid()
+    existing_tx = db.scalar(
+        select(Transaction).where(
+            Transaction.business_id == b.id,
+            Transaction.source == "pos",
+            Transaction.source_key == source_key,
         )
-        db.add(p)
-        db.flush()
+    )
+    if existing_tx:
+        existing_line = db.scalar(
+            select(Line).where(Line.transaction_id == existing_tx.id)
+        )
+        prod_row = db.get(Product, existing_line.product_id) if existing_line else None
+        return out({
+            "status": "success",
+            "duplicate": True,
+            "idempotent_replay": True,
+            "message": "Sale already recorded for this request.",
+            "transaction_id": existing_tx.id,
+            "product_id": prod_row.id if prod_row else None,
+            "product_name": prod_row.name if prod_row else payload.product_name,
+            "total_amount": str(existing_tx.total),
+        }, 200)
 
+    products = rows(db, Product, b.id)
+    query_name = payload.product_name.strip().lower()
+    p = next(
+        (
+            x
+            for x in products
+            if query_name
+            in {
+                x.name.strip().lower(),
+                x.sku.strip().lower(),
+                f"{x.name.strip()} ({x.size.strip()})".lower() if x.size else "",
+                f"{x.name.strip()} {x.size.strip()}".lower() if x.size else "",
+            }
+        ),
+        None,
+    )
+    if p is None:
+        raise HTTPException(
+            422,
+            f"Product '{payload.product_name}' is not in your store catalog. Verify a supplier invoice or add it to catalog before recording a sale.",
+        )
+
+    current_on_hand = dec(
+        db.scalar(
+            select(func.coalesce(func.sum(Movement.qty), 0)).where(
+                Movement.business_id == b.id,
+                Movement.product_id == p.id,
+            )
+        )
+        or 0
+    )
+    if payload.qty > current_on_hand:
+        raise HTTPException(
+            422,
+            f"Insufficient stock for {p.name}: available {current_on_hand}, requested {payload.qty}.",
+        )
+
+    sale_total = (payload.qty * payload.unit_price).quantize(Decimal("0.01"))
     tx = Transaction(
         business_id=b.id,
         branch_id=branch_id,
         source="pos",
-        source_key=uid(),
+        source_key=source_key,
         kind="sale",
         date=today(),
-        total=payload.qty * payload.unit_price,
+        total=sale_total,
         raw={"note": f"Quick Sale ({payload.payment_mode}) - {payload.customer_notes}".strip(), "payment_mode": payload.payment_mode},
     )
     db.add(tx)
@@ -2030,9 +2062,15 @@ async def quick_record_sale(
         transaction_id=tx.id,
     )
     db.add(mov)
+    audit(
+        db,
+        b.id,
+        user.email,
+        "sale.recorded",
+        "transaction",
+        {"id": tx.id, "product": p.name, "qty": str(payload.qty), "price": str(payload.unit_price)},
+    )
     db.commit()
-
-    audit(db, b.id, user.email, "sale.recorded", "transaction", {"id": tx.id, "product": p.name, "qty": str(payload.qty), "price": str(payload.unit_price)})
 
     event = RealtimeEvent(
         event_id=uid(),

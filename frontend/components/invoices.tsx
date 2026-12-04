@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useRouter, useParams } from "next/navigation";
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import {
   Upload,
   FileText,
@@ -35,6 +35,18 @@ export function Invoices() {
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+
+  useEffect(() => {
+    const list = Array.isArray(resource.data) ? resource.data : [];
+    const hasPending = list.some(
+      (d: any) => d.status === "queued" || d.status === "processing",
+    );
+    if (!hasPending) return;
+    const timer = setInterval(() => {
+      resource.reload();
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [resource.data, resource]);
 
   const handleFileUpload = async (file: File) => {
     if (!file) return;

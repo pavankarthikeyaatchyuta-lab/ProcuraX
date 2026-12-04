@@ -182,7 +182,7 @@ export function PaymentForm() {
       />
       <Panel title="Payment evidence" className="form-panel">
         <div className="info">
-          This records a payment you made outside Vyaya. It does not move money,
+          This records a payment you made outside ProcuraX. It does not move money,
           access a bank account, or initiate a UPI transfer.
         </div>
         <Form
@@ -222,7 +222,7 @@ export function PaymentForm() {
               version: p.version,
               idempotency_key: key,
             });
-            w.setNotice("Payment recorded. No funds were moved by Vyaya.");
+            w.setNotice("Payment recorded. No funds were moved by ProcuraX.");
             router.push("/purchasing/payables/" + id);
           }}
         />

@@ -454,6 +454,7 @@ export function Settings() {
     [safetyDays, setSafetyDays] = useState("2"),
     [reviewDays, setReviewDays] = useState("7"),
     [maxCover, setMaxCover] = useState("30"),
+    [purchasingBudget, setPurchasingBudget] = useState(""),
     [ocrConsent, setOcrConsent] = useState(true),
     [recoverableGst, setRecoverableGst] = useState(true),
     [saving, setSaving] = useState(false),
@@ -472,6 +473,12 @@ export function Settings() {
       setSafetyDays(String(b.settings?.safety_days ?? 2));
       setReviewDays(String(b.settings?.review_days ?? 7));
       setMaxCover(String(b.settings?.max_cover ?? 30));
+      setPurchasingBudget(
+        b.settings?.purchasing_budget !== null &&
+          b.settings?.purchasing_budget !== undefined
+          ? String(b.settings.purchasing_budget)
+          : "",
+      );
       setOcrConsent(b.settings?.ocr_consent !== false);
       setRecoverableGst(b.settings?.recoverable_gst !== false);
     }
@@ -506,6 +513,7 @@ export function Settings() {
                   safety_days: Number(safetyDays) || 2,
                   review_days: Number(reviewDays) || 7,
                   max_cover: Number(maxCover) || 30,
+                  purchasing_budget: purchasingBudget.trim() === "" ? null : Number(purchasingBudget),
                   ocr_consent: ocrConsent,
                   recoverable_gst: recoverableGst,
                   retention_days: Number(s.retention_days ?? 365),
@@ -643,6 +651,20 @@ export function Settings() {
                 <label>
                   Maximum Cover Days
                   <input type="number" min="1" value={maxCover} onChange={(e) => setMaxCover(e.target.value)} />
+                </label>
+                <label style={{ gridColumn: "1 / -1" }}>
+                  Monthly Purchasing Budget (₹)
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="Leave blank if unconfigured, or enter 0 to pause spend"
+                    value={purchasingBudget}
+                    onChange={(e) => setPurchasingBudget(e.target.value)}
+                  />
+                  <small style={{ display: "block", color: "#64748b", marginTop: "4px" }}>
+                    Canonical budget used across Purchase Planner, Unified Decision Engine, and AI Assistant. Leave empty if unconfigured.
+                  </small>
                 </label>
               </div>
             </div>
