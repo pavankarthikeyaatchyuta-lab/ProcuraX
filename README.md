@@ -13,14 +13,14 @@ Staff can upload PDF distributor bills, camera photos, CSV/text slips, or GST e-
 
 During side-by-side verification, extracted items are matched automatically against the catalog and supplier aliases. If a bill contains an item or supplier that is not registered yet, operators can add the new product (with optional SKU, unit, retail selling price, and reorder threshold) or new supplier directly on the review screen; verifying the bill creates the catalog/alias records and posts purchase stock movements into live inventory at once.
 
-### Double-entry stock ledger
-Opening balances, purchases, sales, returns, transfers, and physical count adjustments are stored as append-only movements instead of overwriting stock totals in place. Pack-to-unit conversions (for example, buying a 12-pack carton and selling single retail packets) apply automatically from the invoice line's unit factor.
+### Double-entry stock ledger & customer sales deductions
+Opening balances, supplier purchases, customer sales, returns, branch transfers, and physical count adjustments are stored as append-only movements instead of overwriting stock totals in place. Supplier invoices add stock (converting bulk packs into retail base units from the line unit factor), while customer sales deduct stock automatically through **Record Quick Sale** in the top Quick Actions bar (`POST /sales/quick-record`), bulk **`sales` CSV/XLSX imports** (`Purchasing -> Invoices & Receipts -> Import`), or manual **Signed stock adjustments** (`/inventory/stock/adjust`).
 
 ### Demand forecasting and purchase planning
 Daily demand estimates use historical sales (moving average, weekly baseline, exponential smoothing, or Croston-SBA depending on available history and intermittency) or a manual override. From there, the planner computes order quantities against lead time, review cycle, safety days, current stock, case packs, minimum order quantities, and a user-set cash budget.
 
-### Profit leak checks and POS quick actions
-The leak detector compares recent purchase unit costs against historical prices and current selling prices to flag cost increases above 5% and negative retail margins. Counter staff can also log quick POS sales that immediately deduct stock and record unmet customer requests so repeated out-of-stock asks show up during purchasing.
+### Profit leak checks and customer demand register
+The leak detector compares recent purchase unit costs against historical prices and current selling prices to flag cost increases above 5% and negative retail margins. Counter staff can also log unmet customer requests for unstocked items so repeated requests factor into purchasing decisions.
 
 ### Multi-branch controls and assistant
 Branches track their own budgets, manager approval limits, RFQs, goods receipts, payables, supplier credits, and inter-branch stock transfers, with live WebSocket updates across open sessions. An assistant view answers store questions in English, Telugu, or Hindi directly from database records and lists the matching rows as evidence.
@@ -63,13 +63,13 @@ CSP Project/
 │   ├── lib/realtime.ts            # Reconnecting WebSocket client
 │   └── tests/operations.spec.ts   # Playwright end-to-end test
 ├── docs/                          # COVERAGE.md, OPERATIONS.md, VERIFICATION.md
-├── samples/                       # CSV and e-invoice JSON import templates
+├── samples/                       # CSV templates, e-invoice JSON, and ready-to-upload test bills (samples/test-bills/)
 └── scripts/                       # setup.ps1, backup.ps1, restore.ps1, verify-backup.ps1
 ```
 
 ## Local setup
 
-Requirements: Python 3.11+, Node.js 18+, npm, Git, and Ollama (optional for offline LLM/vision parsing; falls back to RapidOCR text extraction if Ollama is stopped).
+Requirements: Python 3.11+, Node.js 18+, npm, Git, and Ollama (optional for offline LLM/vision parsing; falls back to RapidOCR text extraction if Ollama is stopped). No external cloud API keys are required for core OCR, inventory, forecasting, or assistant features.
 
 ### 1. Start the backend API
 
