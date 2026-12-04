@@ -8,10 +8,11 @@ Store owners often track supplier deliveries across paper bills, GST e-invoices,
 
 ProcuraX handles the core workflow in one workspace:
 
-### Invoice intake, offline OCR, and dynamic inventory
-Staff can upload PDF distributor bills, camera photos, CSV/text slips, or GST e-invoice JSON files (up to 10 MB). Locally, `backend/app/offline_ocr.py` extracts printed and scanned bills on-device using `RapidOCR` (`rapidocr-onnxruntime`) and `PyMuPDF`, pairs the extracted lines with a local Ollama model (`qwen3.5:4b`), checks line-vs-invoice arithmetic totals, and falls back to `qwen3.5:4b` vision recognition when scans are handwritten or totals diverge (cloud Google Document AI remains optional when configured).
-
-During side-by-side verification, extracted items are matched automatically against the catalog and supplier aliases. If a bill contains an item or supplier that is not registered yet, operators can add the new product (with optional SKU, unit, retail selling price, and reorder threshold) or new supplier directly on the review screen; verifying the bill creates the catalog/alias records and posts purchase stock movements into live inventory at once.
+### Invoice intake, offline OCR, and manual verification
+Staff can upload PDF distributor bills (single- or multi-page), PNG/JPEG camera photos, CSV/text slips, or GST e-invoice JSON files (configurable limit, default `OFFLINE_OCR_MAX_FILE_BYTES=10000000` / 10 MB). Locally, `backend/app/offline_ocr.py` extracts printed and scanned bills on-device:
+- **Local OCR & PDF rendering:** `RapidOCR` (`rapidocr-onnxruntime`) + `PyMuPDF` render and extract text per page in bounded RAM batches (`OFFLINE_OCR_BATCH_SIZE=2`, up to `OFFLINE_OCR_MAX_PAGES=25`, explicitly reporting any `skipped_pages` and isolating `failed_pages`).
+- **Local LLM / vision structuring (optional):** When Ollama is running, `_verify_model_vision()` verifies vision capability strictly from Ollama `/api/tags` or `POST /api/show` metadata (never guessing from model names) before sending page images. If Ollama is unreachable, timed out, or lacks a vision-capable model, extraction falls back cleanly to RapidOCR heuristic parsing (`offline_ocr`). Cloud Google Document AI is disabled unless `ocr_consent` is explicitly enabled in Business Settings.
+- **Strict verification & reconciliation:** Missing/unparseable invoice dates return `null` (`date_requires_review: true`, never `today()`), and `assess_reconciliation()` reports explicit `VERIFIED`, `MISMATCH`, or `INCOMPLETE` states (missing/zero totals never reconcile as `VERIFIED`). Both unmodified `raw_ocr_text` and `ai_structured` payloads remain inspectable side-by-side, and inventory is only updated once the owner explicitly verifies and posts the invoice.
 
 ### Double-entry stock ledger & customer sales deductions
 Opening balances, supplier purchases, customer sales, returns, branch transfers, and physical count adjustments are stored as append-only movements instead of overwriting stock totals in place. Supplier invoices add stock (converting bulk packs into retail base units from the line unit factor), while customer sales deduct stock automatically through **Record Quick Sale** in the top Quick Actions bar (`POST /sales/quick-record`), bulk **`sales` CSV/XLSX imports** (`Purchasing -> Invoices & Receipts -> Import`), or manual **Signed stock adjustments** (`/inventory/stock/adjust`).
@@ -53,7 +54,7 @@ CSP Project/
 │   │   ├── cli.py                 # CLI commands: init, seed, reset MFA, create user
 │   │   └── db.py, schemas.py, operations_schemas.py, branch_scope.py, metrics.py, scheduler.py
 │   ├── migrations/                # Alembic schema migrations
-│   └── tests/                     # Pytest suite (41 tests)
+│   └── tests/                     # Pytest suite (60 tests)
 ├── frontend/
 │   ├── app/
 │   │   ├── design.css             # Application styling and layout rules
@@ -86,15 +87,18 @@ Set-Location backend
 ..\.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Offline OCR settings in `.env`:
+Offline OCR & PDF settings in `.env`:
 
 ```env
 OFFLINE_OCR_ENABLED=true
 OLLAMA_BASE_URL=http://127.0.0.1:11434
 OFFLINE_OCR_MODEL=qwen3.5:4b
+OFFLINE_OCR_MAX_PAGES=25
+OFFLINE_OCR_BATCH_SIZE=2
+OFFLINE_OCR_MAX_FILE_BYTES=10000000
 ```
 
-If Ollama is not running as a background service, start it with `ollama serve`. If you run Next.js against a different backend port, set `API_URL` before starting the frontend (defaults to `http://127.0.0.1:8000` in `frontend/next.config.ts`).
+To enable local LLM/vision structuring, install Ollama and pull a vision-capable model (`ollama pull qwen3.5:4b`; start daemon with `ollama serve`). Without Ollama, ProcuraX operates offline using RapidOCR + PyMuPDF heuristic extraction (though external cloud connectors like Zoho Books and Google Document AI, if enabled by the user, require internet access). If you run Next.js against a different backend port, set `API_URL` before starting the frontend (defaults to `http://127.0.0.1:8000` in `frontend/next.config.ts`).
 
 Useful endpoints once running:
 - Health check (includes `offline_ocr` model and runtime status): `http://127.0.0.1:8000/health`
@@ -131,29 +135,37 @@ Remove-Item -Force procurement.db -ErrorAction SilentlyContinue
 ..\.venv\Scripts\python -m app.cli init
 ```
 
-## Replenishment calculation
+## Replenishment & canonical purchasing budget
 
-Order recommendations in `backend/app/domain.py` follow a periodic-review replenishment calculation bounded by shelf cover, storage limits, supplier pack size, MOQ, and available cash budget:
+Order recommendations in `backend/app/domain.py` use a single canonical purchasing budget configured in **Administration -> Business Settings -> Budget & Planning** (`purchasing_budget`), shared across Purchase Planner, Unified Decision Engine, and AI Business Assistant (`resolve_purchasing_budget()`). Unconfigured (`budget_configured: false`), zero (`0`, recommendations paused), positive store budgets, and branch-specific budgets are distinguished cleanly without hardcoded fallback amounts.
 
 ```text
 Target Stock = daily_demand * (lead_days + review_days + safety_days)
 Needed Units = max(0, Target Stock - available_on_hand - on_order)
 ```
 
-Quantities are rounded up to full supplier pack multiples, checked against storage caps and maximum cover days, and allocated across feasible supplier quotes using contribution per rupee spent.
+Quantities are rounded up to full supplier pack multiples, checked against storage caps and maximum cover days, and allocated across feasible supplier quotes using comparable effective costs.
+
+## Known limitations
+
+- **Handwritten & heavily degraded bills:** No real-world handwritten invoice dataset is included in `samples/`; handwriting extraction accuracy is not established and requires manual review in the side-by-side verification screen.
+- **Large scanned PDFs on CPU:** Local Ollama vision inference on multi-page image-only PDFs scales linearly with page count and hardware speed (see `OFFLINE_OCR_MAX_PAGES` and `OFFLINE_OCR_BATCH_SIZE`).
+- **Pre-audit documents:** Invoices uploaded prior to the audit schema lack stored `raw_ocr_text` comparison snapshots.
 
 ## Verification
 
-Run automated checks locally with:
+Run automated checks locally (mirrored in `.github/workflows/ci.yml`):
 
 ```powershell
-# Backend suite (41 tests)
+# Backend compile & pytest suite
+python -m compileall -q backend/app backend/tests
 Set-Location backend
 ..\.venv\Scripts\python -m pytest tests -q
 
-# Frontend TypeScript check
+# Frontend TypeScript check & production build
 Set-Location frontend
 npm run typecheck
+npm run build
 ```
 
 Quick HTTP health checks in PowerShell:

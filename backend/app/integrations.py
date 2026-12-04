@@ -882,6 +882,10 @@ def run_job(job_id):
                 if isinstance(exc, ValueError)
                 else f"{type(exc).__name__}: provider or processing failure; check configuration and retry safely"
             )
+            if job.kind == "ocr" and job.payload.get("document_id"):
+                doc = db.get(Document, job.payload["document_id"])
+                if doc and doc.status != "verified":
+                    doc.status = "failed"
             if job.kind == "zoho_sync":
                 integration = db.get(Integration, job.business_id)
                 if integration:

@@ -756,6 +756,14 @@ def _extract_chunk(
                     )
                     if text_candidate["reconciliation"]["status"] == "VERIFIED":
                         return text_candidate, last_error
+                    # On multi-page PDFs, intermediate pages often omit the final grand total;
+                    # avoid escalating to slow VLM vision when clean RapidOCR text already yielded lines.
+                    if (
+                        default_page is not None
+                        and text_candidate.get("lines")
+                        and text_candidate["reconciliation"]["status"] != "MISMATCH"
+                    ):
+                        return text_candidate, last_error
 
         vision_model, has_vision, v_note = _pick_ollama_model(models, require_vision=True)
         if v_note:
@@ -838,123 +846,126 @@ def _process_pdf(
     models_used: list[str] = []
     model_notes: list[str] = []
 
-    if progress_cb:
-        progress_cb(
-            {
-                "stage": "pdf_ocr",
-                "total_pages": total_pages,
-                "pages_planned": pages_to_process,
-                "processed_pages": 0,
-            }
-        )
-
-    for batch_start in range(0, pages_to_process, batch_size):
-        batch_end = min(batch_start + batch_size, pages_to_process)
-        batch_page_records: list[tuple[int, str, bytes | None]] = []
-
-        for idx in range(batch_start, batch_end):
-            page_num = idx + 1
-            try:
-                page = doc[idx]
-                pdf_txt = (page.get_text("text") or "").strip()
-                pix = page.get_pixmap(matrix=pymupdf.Matrix(2.0, 2.0), alpha=False)
-                img_bytes = _normalize_image_bytes(pix.tobytes("png"))
-                rapid_txt = ""
-                if len(pdf_txt) < 40:
-                    rapid_txt = _run_rapidocr_grouped([img_bytes])
-                combined_page_text = "\n".join(
-                    p for p in (pdf_txt, rapid_txt) if p
-                ).strip()
-                batch_page_records.append((page_num, combined_page_text, img_bytes))
-            except Exception as exc:
-                err_msg = f"{type(exc).__name__}: {exc}"
-                failed_pages.append({"page": page_num, "error": err_msg})
-                page_results.append(
-                    {
-                        "page": page_num,
-                        "status": "failed",
-                        "error": err_msg,
-                        "line_count": 0,
-                    }
-                )
-
-        # Process rendered pages in this batch, keeping RAM bounded per batch
-        for page_num, page_text, img_bytes in batch_page_records:
-            if page_text:
-                raw_text_parts.append(f"--- Page {page_num} ---\n{page_text}")
-            extracted_page, note = _extract_chunk(
-                page_text,
-                [img_bytes] if img_bytes else [],
-                filename,
-                models,
-                default_page=page_num,
-            )
-            if note and note not in model_notes:
-                model_notes.append(note)
-
-            if extracted_page:
-                if extracted_page.get("ocr_engine"):
-                    engines_used.append(extracted_page["ocr_engine"])
-                if extracted_page.get("processing_mode"):
-                    modes_used.append(extracted_page["processing_mode"])
-                if extracted_page.get("selected_model"):
-                    models_used.append(extracted_page["selected_model"])
-                if extracted_page.get("ai_structured"):
-                    ai_pages.append({"page": page_num, "data": extracted_page["ai_structured"]})
-
-                if not merged_header["invoice_no"] and extracted_page.get("invoice_no"):
-                    merged_header["invoice_no"] = extracted_page["invoice_no"]
-                if not merged_header["date"] and extracted_page.get("date"):
-                    merged_header["date"] = extracted_page["date"]
-                if not merged_header["raw_date"] and extracted_page.get("raw_date"):
-                    merged_header["raw_date"] = extracted_page["raw_date"]
-                if not merged_header["supplier_name"] and extracted_page.get("supplier_name"):
-                    merged_header["supplier_name"] = extracted_page["supplier_name"]
-                if not merged_header["supplier_gstin"] and extracted_page.get("supplier_gstin"):
-                    merged_header["supplier_gstin"] = extracted_page["supplier_gstin"]
-                # Grand total on multi-page bills commonly lives on the final page
-                if extracted_page.get("total"):
-                    merged_header["total"] = extracted_page["total"]
-                    merged_header["raw_total"] = extracted_page.get("raw_total") or ""
-
-                page_lines = extracted_page.get("lines") or []
-                for l in page_lines:
-                    l["page"] = page_num
-                    all_lines.append(l)
-
-                page_results.append(
-                    {
-                        "page": page_num,
-                        "status": "ok",
-                        "line_count": len(page_lines),
-                        "text_length": len(page_text),
-                        "ocr_engine": extracted_page.get("ocr_engine"),
-                        "processing_mode": extracted_page.get("processing_mode"),
-                        "page_total": extracted_page.get("total"),
-                    }
-                )
-            else:
-                page_results.append(
-                    {
-                        "page": page_num,
-                        "status": "no_data",
-                        "line_count": 0,
-                        "text_length": len(page_text),
-                    }
-                )
-
-        # Explicitly drop batch image references before loading next batch
-        batch_page_records.clear()
+    try:
         if progress_cb:
             progress_cb(
                 {
                     "stage": "pdf_ocr",
                     "total_pages": total_pages,
                     "pages_planned": pages_to_process,
-                    "processed_pages": batch_end,
-                    "lines_extracted": len(all_lines),
+                    "processed_pages": 0,
                 }
             )
+
+        for batch_start in range(0, pages_to_process, batch_size):
+            batch_end = min(batch_start + batch_size, pages_to_process)
+            batch_page_records: list[tuple[int, str, bytes | None]] = []
+
+            for idx in range(batch_start, batch_end):
+                page_num = idx + 1
+                try:
+                    page = doc[idx]
+                    pdf_txt = (page.get_text("text") or "").strip()
+                    pix = page.get_pixmap(matrix=pymupdf.Matrix(2.0, 2.0), alpha=False)
+                    img_bytes = _normalize_image_bytes(pix.tobytes("png"))
+                    rapid_txt = ""
+                    if len(pdf_txt) < 40:
+                        rapid_txt = _run_rapidocr_grouped([img_bytes])
+                    combined_page_text = "\n".join(
+                        p for p in (pdf_txt, rapid_txt) if p
+                    ).strip()
+                    batch_page_records.append((page_num, combined_page_text, img_bytes))
+                except Exception as exc:
+                    err_msg = f"{type(exc).__name__}: {exc}"
+                    failed_pages.append({"page": page_num, "error": err_msg})
+                    page_results.append(
+                        {
+                            "page": page_num,
+                            "status": "failed",
+                            "error": err_msg,
+                            "line_count": 0,
+                        }
+                    )
+
+            # Process rendered pages in this batch, keeping RAM bounded per batch
+            for page_num, page_text, img_bytes in batch_page_records:
+                if page_text:
+                    raw_text_parts.append(f"--- Page {page_num} ---\n{page_text}")
+                extracted_page, note = _extract_chunk(
+                    page_text,
+                    [img_bytes] if img_bytes else [],
+                    filename,
+                    models,
+                    default_page=page_num,
+                )
+                if note and note not in model_notes:
+                    model_notes.append(note)
+
+                if extracted_page:
+                    if extracted_page.get("ocr_engine"):
+                        engines_used.append(extracted_page["ocr_engine"])
+                    if extracted_page.get("processing_mode"):
+                        modes_used.append(extracted_page["processing_mode"])
+                    if extracted_page.get("selected_model"):
+                        models_used.append(extracted_page["selected_model"])
+                    if extracted_page.get("ai_structured"):
+                        ai_pages.append({"page": page_num, "data": extracted_page["ai_structured"]})
+
+                    if not merged_header["invoice_no"] and extracted_page.get("invoice_no"):
+                        merged_header["invoice_no"] = extracted_page["invoice_no"]
+                    if not merged_header["date"] and extracted_page.get("date"):
+                        merged_header["date"] = extracted_page["date"]
+                    if not merged_header["raw_date"] and extracted_page.get("raw_date"):
+                        merged_header["raw_date"] = extracted_page["raw_date"]
+                    if not merged_header["supplier_name"] and extracted_page.get("supplier_name"):
+                        merged_header["supplier_name"] = extracted_page["supplier_name"]
+                    if not merged_header["supplier_gstin"] and extracted_page.get("supplier_gstin"):
+                        merged_header["supplier_gstin"] = extracted_page["supplier_gstin"]
+                    # Grand total on multi-page bills commonly lives on the final page
+                    if extracted_page.get("total"):
+                        merged_header["total"] = extracted_page["total"]
+                        merged_header["raw_total"] = extracted_page.get("raw_total") or ""
+
+                    page_lines = extracted_page.get("lines") or []
+                    for l in page_lines:
+                        l["page"] = page_num
+                        all_lines.append(l)
+
+                    page_results.append(
+                        {
+                            "page": page_num,
+                            "status": "ok",
+                            "line_count": len(page_lines),
+                            "text_length": len(page_text),
+                            "ocr_engine": extracted_page.get("ocr_engine"),
+                            "processing_mode": extracted_page.get("processing_mode"),
+                            "page_total": extracted_page.get("total"),
+                        }
+                    )
+                else:
+                    page_results.append(
+                        {
+                            "page": page_num,
+                            "status": "no_data",
+                            "line_count": 0,
+                            "text_length": len(page_text),
+                        }
+                    )
+
+            # Explicitly drop batch image references before loading next batch
+            batch_page_records.clear()
+            if progress_cb:
+                progress_cb(
+                    {
+                        "stage": "pdf_ocr",
+                        "total_pages": total_pages,
+                        "pages_planned": pages_to_process,
+                        "processed_pages": batch_end,
+                        "lines_extracted": len(all_lines),
+                    }
+                )
+    finally:
+        doc.close()
 
     for sp in skipped_pages:
         page_results.append(

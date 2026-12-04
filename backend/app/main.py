@@ -2010,6 +2010,9 @@ async def quick_record_sale(
             f"Product '{payload.product_name}' is not in your store catalog. Verify a supplier invoice or add it to catalog before recording a sale.",
         )
 
+    # Acquire write lock on the product row before checking stock so concurrent sales serialize cleanly
+    db.execute(update(Product).where(Product.id == p.id).values(name=p.name))
+    db.scalar(select(Product).where(Product.id == p.id).with_for_update())
     current_on_hand = dec(
         db.scalar(
             select(func.coalesce(func.sum(Movement.qty), 0)).where(

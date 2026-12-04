@@ -462,3 +462,162 @@ def test_profit_leak_never_invents_daily_demand_and_handles_zero_order_scorecard
     for item in leaks["leaks"]:
         assert item["estimated_monthly_loss"] is None
         assert item["impact_basis"] == "per_unit_insufficient_sales_history"
+
+
+# ---------------------------------------------------------------------------
+# Phase 3, 4, 5, 7: Negative OCR Scenarios, Concurrent Sales, Tenant Isolation
+# ---------------------------------------------------------------------------
+
+
+def test_negative_invoice_verification_and_duplicate_block(setup):
+    client, factory, ids = setup
+    bid = ids["business"]
+    pid = ids["product"]
+    sid = ids["supplier"]
+
+    # Upload an e-invoice JSON and test negative /verify cases before valid verification
+    einvoice_payload = {
+        "SellerDtls": {"Gstin": "27AAACM1234A1Z5", "LglNm": "Supplier A"},
+        "DocDtls": {"No": "NEG-INV-01", "Dt": "01/12/2026"},
+        "ValDtls": {"TotInvVal": 210.00},
+        "ItemList": [
+            {"PrdDesc": "Milk 500 ml", "Qty": 10, "Unit": "NOS", "UnitPrice": 20.0, "Discount": 0, "GstRt": 5}
+        ],
+    }
+    up = client.post(
+        f"/api/v1/businesses/{bid}/documents",
+        files={"file": ("neg.json", json.dumps(einvoice_payload).encode("utf-8"), "application/json")},
+    )
+    assert up.status_code == 201, up.text
+    doc_id = up.json()["id"]
+
+    # Duplicate identical document upload is idempotent (does not create a second document or stock entry)
+    dup = client.post(
+        f"/api/v1/businesses/{bid}/documents",
+        files={"file": ("neg.json", json.dumps(einvoice_payload).encode("utf-8"), "application/json")},
+    )
+    assert dup.status_code in (200, 409)
+    assert len(client.get(f"/api/v1/businesses/{bid}/documents").json()) == 1
+
+    # Before verification, stock must remain 12
+    assert Decimal(client.get(f"/api/v1/businesses/{bid}/inventory").json()[0]["on_hand"]) == Decimal("12")
+
+    doc = client.get(f"/api/v1/businesses/{bid}/documents/{doc_id}").json()
+    ver = doc["version"]
+
+    # 1. Missing date -> 422
+    bad_missing_date = {
+        "supplier_id": sid,
+        "invoice_no": "NEG-INV-01",
+        "total": "210.00",
+        "version": ver,
+        "lines": [{"product_id": pid, "qty": "10", "rate": "20", "tax_pct": "5"}],
+    }
+    assert client.post(f"/api/v1/businesses/{bid}/documents/{doc_id}/verify", json=bad_missing_date).status_code == 422
+
+    # 2. Future/invalid date -> 422
+    bad_future_date = {**bad_missing_date, "date": (today() + timedelta(days=5)).isoformat()}
+    assert client.post(f"/api/v1/businesses/{bid}/documents/{doc_id}/verify", json=bad_future_date).status_code == 422
+
+    # 3. Arithmetic mismatch -> 422
+    bad_mismatch = {**bad_missing_date, "date": today().isoformat(), "total": "999.00"}
+    assert client.post(f"/api/v1/businesses/{bid}/documents/{doc_id}/verify", json=bad_mismatch).status_code == 422
+
+    # 4. Invalid quantity (<= 0) and invalid negative unit price -> 422
+    bad_qty = {**bad_missing_date, "date": today().isoformat(), "lines": [{"product_id": pid, "qty": "0", "rate": "20"}]}
+    assert client.post(f"/api/v1/businesses/{bid}/documents/{doc_id}/verify", json=bad_qty).status_code == 422
+    bad_rate = {**bad_missing_date, "date": today().isoformat(), "lines": [{"product_id": pid, "qty": "10", "rate": "-5"}]}
+    assert client.post(f"/api/v1/businesses/{bid}/documents/{doc_id}/verify", json=bad_rate).status_code == 422
+
+    # Stock STILL untouched after all rejected attempts
+    assert Decimal(client.get(f"/api/v1/businesses/{bid}/inventory").json()[0]["on_hand"]) == Decimal("12")
+
+    # 5. Valid owner-verified submission updates stock once and double-verify returns 409
+    good = {**bad_missing_date, "date": today().isoformat()}
+    ok = client.post(f"/api/v1/businesses/{bid}/documents/{doc_id}/verify", json=good)
+    assert ok.status_code == 200, ok.text
+    assert Decimal(client.get(f"/api/v1/businesses/{bid}/inventory").json()[0]["on_hand"]) == Decimal("22")
+    assert client.post(f"/api/v1/businesses/{bid}/documents/{doc_id}/verify", json=good).status_code == 409
+
+
+def test_corrupted_pdf_marks_document_failed_and_ocr_timeout_falls_back(setup, tmp_path):
+    import httpx
+    from app.models import Job
+
+    _, factory, ids = setup
+    bid = ids["business"]
+    bad_pdf = tmp_path / "corrupt.pdf"
+    bad_pdf.write_bytes(b"%PDF-1.4\n%%corrupted-binary-garbage")
+
+    with factory() as db:
+        d = Document(
+            business_id=bid,
+            name="corrupt.pdf",
+            sha256="sha-corrupt-pdf-1",
+            mime="application/pdf",
+            path=str(bad_pdf),
+            extracted={},
+            status="queued",
+            versions=[],
+        )
+        db.add(d)
+        db.flush()
+        j = Job(business_id=bid, kind="ocr", payload={"document_id": d.id})
+        db.add(j)
+        db.commit()
+        did, jid = d.id, j.id
+
+    # Patch SessionLocal used by run_job to share test DB engine
+    with patch.object(integrations, "SessionLocal", factory):
+        integrations.run_job(jid)
+
+    with factory() as db:
+        j_after = db.get(Job, jid)
+        d_after = db.get(Document, did)
+        assert j_after.status == "failed"
+        assert "corrupt" in j_after.error.lower() or "unreadable" in j_after.error.lower()
+        assert d_after.status == "failed"
+
+    # Timeout from Ollama falls back cleanly to heuristic RapidOCR extraction without crashing
+    with patch("app.offline_ocr.httpx.post", side_effect=httpx.ReadTimeout("timed out")):
+        models = [{"name": "qwen3.5:4b", "capabilities": ["completion", "vision"]}]
+        extracted, err = offline_ocr._extract_chunk(
+            "Metro Wholesale\nInvoice No: TO-100\nTata Salt   2   22.00   44.00\nGrand Total: 44.00",
+            [b"fake-img"],
+            "timeout.png",
+            models,
+        )
+        assert extracted is not None
+        assert extracted["processing_mode"] == "offline_ocr"
+        assert extracted["invoice_no"] == "TO-100"
+        assert err and "ReadTimeout" in err
+
+
+def test_concurrent_sales_never_cause_negative_inventory(setup):
+    from concurrent.futures import ThreadPoolExecutor
+
+    client, _, ids = setup
+    bid = ids["business"]
+
+    # Fixture has 12 units of MILK. Two concurrent sales of 8 units each -> at most one can succeed (12 - 8 = 4), never -4.
+    def _sell(idx: int):
+        return client.post(
+            f"/api/v1/businesses/{bid}/sales/quick-record",
+            json={"product_name": "MILK", "qty": 8, "unit_price": 30, "idempotency_key": f"conc-{idx}"},
+        ).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses = list(pool.map(_sell, [1, 2]))
+
+    assert sorted(statuses) == [201, 422], f"Expected one 201 and one 422, got {statuses}"
+    on_hand = Decimal(client.get(f"/api/v1/businesses/{bid}/inventory").json()[0]["on_hand"])
+    assert on_hand == Decimal("4")
+
+
+def test_cross_tenant_isolation_blocks_other_business(setup):
+    client, _, ids = setup
+    other_id = ids["other"]
+    assert client.get(f"/api/v1/businesses/{other_id}/decision-engine").status_code == 404
+    assert client.post(f"/api/v1/businesses/{other_id}/assistant/ask", json={"query": "budget"}).status_code == 404
+    assert client.get(f"/api/v1/businesses/{other_id}/profit-leaks").status_code == 404
+    assert client.get(f"/api/v1/businesses/{other_id}/documents").status_code == 404
