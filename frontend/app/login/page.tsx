@@ -51,7 +51,13 @@ export default function Login(){
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({ email, password }),
       });
-      const body = await response.json();
+      const text = await response.text();
+      let body: any = {};
+      try {
+        body = JSON.parse(text);
+      } catch {
+        throw new Error('Cannot reach the ProcuraX backend API. Make sure the backend server is running and retry.');
+      }
       if (!response.ok) throw new Error(body.detail || 'Invalid email or password');
       await profile();
       router.push('/overview');
