@@ -127,7 +127,8 @@ To rebuild the SQLite database completely from scratch via CLI:
 
 ```powershell
 Set-Location backend
-..\.venv\Scripts\python -m app.cli init --drop
+Remove-Item -Force procurement.db -ErrorAction SilentlyContinue
+..\.venv\Scripts\python -m app.cli init
 ```
 
 ## Replenishment calculation

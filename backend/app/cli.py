@@ -21,9 +21,14 @@ def seed():
         b = Business(name="Asha Daily Mart", demo=True)
         db.add(b)
         db.flush()
-        u = User(email="owner@procurax.local", password=hasher.hash(password))
-        db.add(u)
-        db.flush()
+        u = db.scalar(select(User).where(User.email == "owner@procurax.local"))
+        if not u:
+            u = User(email="owner@procurax.local", password=hasher.hash(password))
+            db.add(u)
+            db.flush()
+        else:
+            u.password = hasher.hash(password)
+            db.flush()
         db.add(Membership(business_id=b.id, user_id=u.id, role="owner"))
         suppliers = []
         for name, gst, minimum in [

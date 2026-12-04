@@ -1,0 +1,34 @@
+{
+  "SellerDtls": {
+    "Gstin": "27AAACG9012C1Z7",
+    "LglNm": "Greenfield Traders"
+  },
+  "DocDtls": {
+    "No": "GF-2026-4401",
+    "Dt": "04/12/2026"
+  },
+  "ValDtls": {
+    "TotInvVal": 2952.48
+  },
+  "ItemList": [
+    {
+      "PrdDesc": "Aashirvaad atta 5 kg",
+      "Qty": 8,
+      "Unit": "NOS",
+      "UnitPrice": 220,
+      "Discount": 0,
+      "GstRt": 5
+    },
+    {
+      "PrdDesc": "Surf Excel detergent 1 kg",
+      "Qty": 6,
+      "Unit": "NOS",
+      "UnitPrice": 156,
+      "Discount": 0,
+      "GstRt": 18
+    }
+  ],
+  "Irn": "test-irn-greenfield-2026-4401",
+  "AckNo": "112612040001",
+  "AckDt": "2026-12-04 10:15:00"
+}

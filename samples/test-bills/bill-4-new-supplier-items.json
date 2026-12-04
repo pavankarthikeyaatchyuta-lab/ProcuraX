@@ -1,0 +1,34 @@
+{
+  "SellerDtls": {
+    "Gstin": "37AABCS1429B1Z5",
+    "LglNm": "Sri Lakshmi Wholesale"
+  },
+  "DocDtls": {
+    "No": "SLW-2026-091",
+    "Dt": "04/12/2026"
+  },
+  "ValDtls": {
+    "TotInvVal": 7770.0
+  },
+  "ItemList": [
+    {
+      "PrdDesc": "Red Label Tea 500 g",
+      "Qty": 10,
+      "Unit": "NOS",
+      "UnitPrice": 240,
+      "Discount": 0,
+      "GstRt": 5
+    },
+    {
+      "PrdDesc": "Sona Masoori Rice 25 kg",
+      "Qty": 4,
+      "Unit": "BAG",
+      "UnitPrice": 1250,
+      "Discount": 0,
+      "GstRt": 5
+    }
+  ],
+  "Irn": "test-irn-lakshmi-2026-091",
+  "AckNo": "112612040002",
+  "AckDt": "2026-12-04 11:00:00"
+}
